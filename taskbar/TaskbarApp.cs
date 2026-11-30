@@ -217,7 +217,8 @@ namespace AgentUsageTaskbar
         {
             _hoverTimer.Stop();
             if (!_hovering || _band == null) return;
-            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing, VisibleProviderIds());
+            var scale = _band.IsAlive ? Native.GetDpiForWindow(_band.Host) / 96f : 1f;
+            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing, VisibleProviderIds(), scale > 0 ? scale : 1f);
         }
 
         // Picker for which providers get a row (at most two fit), then the regular commands.

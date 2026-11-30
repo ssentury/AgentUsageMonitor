@@ -23,7 +23,7 @@ usage in the last 30 days are shown. The choice is saved as `providers` in
 | `5h 42%` / `7d 18%` | Plan usage windows; yellow from 60%, red from 80% |
 | yellow `●` + dimmed values, or `CLI 로그인 필요` | Plan usage stopped updating because the CLI login expired (the last values stay dimmed; the text appears when there are none yet). Claude: run `claude` once in a terminal, or `claude auth login` after ~30 days without CLI use. AGY renews itself by running `agy models`; this only shows when that fails |
 
-- Hover: details with reset times and model-specific windows (for example `7d Opus`).
+- Hover: a card with one gauge per window (model-specific ones too, for example `7d Opus`). A tick on each bar marks even pace for the elapsed window, a lighter tail shows the last 10 minutes, and the 5h gauge warns when the current rate would hit the limit before reset.
 - Left click: refresh now (rescan logs and re-query plan usage). The status dot
   turns into a spinner and the old values are dimmed until the service answers.
 - Right click: provider picker (at most two checked; uncheck one to pick another),

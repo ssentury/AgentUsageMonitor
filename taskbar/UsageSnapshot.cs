@@ -11,6 +11,7 @@ namespace AgentUsageTaskbar
         public string Window;
         public double UsedPercent;
         public double RecentPercent;
+        public double? WindowMinutes;
         public DateTime? ResetsAt;
         public bool Stale;
     }
@@ -69,6 +70,9 @@ namespace AgentUsageTaskbar
                         Window = Text(limit, "window") ?? "?",
                         UsedPercent = Number(limit, "usedPercent"),
                         RecentPercent = Number(limit, "recentPercent"),
+                        WindowMinutes = limit.TryGetValue("windowMinutes", out var minutes) && minutes != null
+                            ? Number(limit, "windowMinutes")
+                            : (double?)null,
                         ResetsAt = Date(limit, "resetsAt"),
                         Stale = Flag(limit, "stale"),
                     });

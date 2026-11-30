@@ -13,13 +13,13 @@ namespace AgentUsageTaskbar
     // antialiasing because ClearType cannot blend onto a transparent background.
     internal sealed class BandRenderer : IDisposable
     {
-        private static readonly Color ClaudeColor = Color.FromArgb(217, 119, 87);
-        private static readonly Color CodexColor = Color.FromArgb(87, 157, 255);
-        private static readonly Color AgyColor = Color.FromArgb(52, 168, 140);
-        private static readonly Color NormalColor = Color.FromArgb(74, 144, 226);
-        private static readonly Color ActiveColor = Color.FromArgb(63, 185, 80);
-        private static readonly Color WarnColor = Color.FromArgb(228, 163, 58);
-        private static readonly Color DangerColor = Color.FromArgb(229, 72, 77);
+        internal static readonly Color ClaudeColor = Color.FromArgb(217, 119, 87);
+        internal static readonly Color CodexColor = Color.FromArgb(87, 157, 255);
+        internal static readonly Color AgyColor = Color.FromArgb(52, 168, 140);
+        internal static readonly Color NormalColor = Color.FromArgb(74, 144, 226);
+        internal static readonly Color ActiveColor = Color.FromArgb(63, 185, 80);
+        internal static readonly Color WarnColor = Color.FromArgb(228, 163, 58);
+        internal static readonly Color DangerColor = Color.FromArgb(229, 72, 77);
 
         private Font _font;
         private Font _boldFont;
@@ -148,7 +148,7 @@ namespace AgentUsageTaskbar
                     spinnerFrame.HasValue
                         ? new Cell("●", NormalColor).WithSpinner(spinnerFrame.Value)
                         : new Cell("●", needsLogin ? WarnColor : provider.Active ? ActiveColor : muted),
-                    new Cell(provider.Label, provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : provider.Id == "agy" ? AgyColor : foreground, true),
+                    new Cell(provider.Label, ProviderColor(provider, foreground), true),
                 };
                 if (needsLogin && mainLimits.Count == 0)
                 {
@@ -164,10 +164,7 @@ namespace AgentUsageTaskbar
                     foreach (var limit in mainLimits)
                     {
                         // While refreshing, the old values are dimmed until fresh ones arrive.
-                        var color = limit.Stale || spinnerFrame.HasValue ? muted
-                            : limit.UsedPercent >= 90 ? DangerColor
-                            : limit.UsedPercent >= 70 ? WarnColor
-                            : foreground;
+                        var color = limit.Stale || spinnerFrame.HasValue ? muted : LevelColor(limit.UsedPercent, foreground);
                         var text = limit.Window + " " + Math.Round(limit.UsedPercent).ToString(CultureInfo.InvariantCulture)
                             + "% ↻" + ResetCountdown(limit.ResetsAt, limit.Window == "7d" || (limit.ResetsAt.HasValue && (limit.ResetsAt.Value - DateTime.Now).TotalHours >= 24));
                         row.Add(new Cell(text, color).WithGauge(limit.UsedPercent / 100.0,
@@ -179,6 +176,16 @@ namespace AgentUsageTaskbar
             }
             if (rows.Count == 0) rows.Add(new List<Cell> { new Cell("Agent Usage", muted, true), new Cell("표시 항목 없음", muted) });
             return rows;
+        }
+
+        internal static Color ProviderColor(ProviderInfo provider, Color fallback)
+        {
+            return provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : provider.Id == "agy" ? AgyColor : fallback;
+        }
+
+        internal static Color LevelColor(double usedPercent, Color normal)
+        {
+            return usedPercent >= 90 ? DangerColor : usedPercent >= 70 ? WarnColor : normal;
         }
 
         private static void DrawSpinner(Graphics canvas, float x, float y, float width, float height, int frame, Color color, float scale)
