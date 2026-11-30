@@ -51,6 +51,8 @@ export function resolveConfiguration(argumentsList = process.argv.slice(2), envi
       { provider: 'claude', root: path.join(claudeHome, 'projects') },
     ],
     claudeCredentialsPath: path.join(claudeHome, '.credentials.json'),
+    // agy rewrites this log on every run; its change hints at new usage and a refreshed token.
+    agyActivityPath: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'cli.log'),
     stateRoot,
     // Price overrides from the former Codex-only monitor are copied once on first start.
     legacyStateRoot: path.join(os.homedir(), '.codex-usage-monitor'),

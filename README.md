@@ -1,7 +1,7 @@
 # Agent Usage Monitor
 
-A local usage monitor for **Claude Code** and **Codex** (Desktop and CLI) with a
-Windows 11 taskbar indicator. It tracks tokens and estimated API-equivalent cost by
+A local usage monitor for **Claude Code**, **Codex** (Desktop and CLI), and
+**Antigravity CLI (agy)** plan usage, with a Windows 11 taskbar indicator. It tracks tokens and estimated API-equivalent cost by
 prompt, model, and subagent, and shows plan usage (5-hour / weekly %) right in the
 taskbar.
 
@@ -42,20 +42,31 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
 | --- | --- | --- |
 | Codex | `%USERPROFILE%\.codex\sessions\**\*.jsonl` and `*.jsonl.zst` (newer Codex compresses rollouts) | `rate_limits` recorded in the same logs |
 | Claude Code | `%USERPROFILE%\.claude\projects\**\*.jsonl` (including subagents) | Claude plan usage endpoint, authenticated with the Claude Code CLI login |
+| AGY (Antigravity CLI) | — (plan usage only) | Antigravity quota endpoint, authenticated with agy's own login |
 
 - Source logs are read-only. The database and settings live in
   `%USERPROFILE%\.agent-usage-monitor` (custom prices from the former
   `.codex-usage-monitor` folder are copied on first start).
-- Runs on 127.0.0.1 only. The only outbound request is the Claude plan usage query
-  to `api.anthropic.com`, which sends the CLI's own OAuth token read from
-  `%USERPROFILE%\.claude\.credentials.json`. The token is never refreshed, logged,
-  or stored elsewhere.
+- Runs on 127.0.0.1 only. The only outbound requests are the plan usage queries:
+  - Claude: `api.anthropic.com`, with the CLI's own OAuth token read from
+    `%USERPROFILE%\.claude\.credentials.json`.
+  - AGY: `daily-cloudcode-pa.googleapis.com` (`retrieveUserQuotaSummary` and
+    `retrieveUserQuota`), with the access token agy keeps in Windows Credential
+    Manager (`gemini:antigravity`). Only the access token and its expiry are read.
+
+  Tokens are never refreshed, logged, or stored elsewhere.
 - **Claude plan usage is an unofficial endpoint** and may change. When the stored CLI
   token has expired (for example if you only use the desktop app), the indicator
   shows *CLI 로그인 필요*; run `claude` once in a terminal and the percentages
   recover automatically. If the refresh token has also expired (about 30 days without
   CLI use), the CLI clears the stored tokens and `claude` alone no longer works; run
   `claude auth login` instead.
+- **AGY plan usage is also unofficial.** agy refreshes its token only while it
+  runs, so the token lasts about an hour after agy was last used. After that the
+  last values are dimmed and the indicator shows *CLI 로그인 필요* until agy runs
+  again (any command, for example `agy models`). The first quota group (currently
+  "Claude and GPT models") is shown as `5h`/`7d`; the tightest Gemini model quota
+  appears as `5h Gemini` in the hover details.
 - The local database contains prompt excerpts and project paths; keep it private.
 - Costs use the rate card and reflect recorded usage, not subscription charges.
   Claude Code writes usage when each response completes, so live cost lags slightly.

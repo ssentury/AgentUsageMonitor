@@ -21,7 +21,7 @@ usage in the last 30 days are shown. The choice is saved as `providers` in
 | `$0.30/30s` | API-equivalent USD over the trailing 30 seconds |
 | `오늘 $6.29` | API-equivalent USD since local midnight (`+` = some models have no price) |
 | `5h 42%` / `7d 18%` | Plan usage windows; yellow from 60%, red from 80% |
-| `CLI 로그인 필요` | Claude plan usage could not be read; run `claude` once in a terminal, or `claude auth login` after ~30 days without CLI use |
+| `CLI 로그인 필요` | Plan usage could not be read. Claude: run `claude` once in a terminal, or `claude auth login` after ~30 days without CLI use. AGY: run any agy command (for example `agy models`) |
 
 - Hover: details with reset times and model-specific windows (for example `7d Opus`).
 - Left click: refresh now (rescan logs and re-query plan usage). The status dot
@@ -45,10 +45,11 @@ sits just left of the notification area. To override, create
 `%USERPROFILE%\.agent-usage-monitor\taskbar.json`:
 
 ```json
-{ "offsetX": 240 }
+{ "offsetX": 240, "providers": ["claude", "agy"] }
 ```
 
-`offsetX` is in logical pixels from the taskbar's left edge. Restart the indicator
+`offsetX` is in logical pixels from the taskbar's left edge. `providers` is written
+by the right-click picker. Restart the indicator
 (`Start-Taskbar.ps1 -Restart`) after editing.
 
 If Explorer restarts, the indicator re-attaches within two seconds. Errors are

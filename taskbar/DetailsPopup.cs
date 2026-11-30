@@ -70,7 +70,11 @@ namespace AgentUsageTaskbar
                     text.AppendLine("  " + limit.Window + " " + Math.Round(limit.UsedPercent, 1).ToString(CultureInfo.InvariantCulture) + "%" + reset
                         + (limit.Stale ? " (마지막 값)" : ""));
                 }
-                if (provider.LimitStatus == "needs-cli")
+                if (provider.LimitStatus == "needs-cli" && provider.Id != "claude" && !string.IsNullOrEmpty(provider.LimitMessage))
+                {
+                    text.AppendLine("  ⚠ " + provider.LimitMessage);
+                }
+                else if (provider.LimitStatus == "needs-cli")
                 {
                     text.AppendLine("  ⚠ 사용량 %를 읽을 CLI 로그인이 만료되었습니다.");
                     text.AppendLine("     터미널에서 'claude'를 한 번 실행하면 자동으로 복구됩니다.");

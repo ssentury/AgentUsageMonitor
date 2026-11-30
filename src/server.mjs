@@ -9,6 +9,7 @@ import { loadRateCard } from './pricing.mjs';
 import { PriceCatalog } from './catalog.mjs';
 import { SessionScanner } from './scanner.mjs';
 import { ClaudeLimitPoller } from './claude-limits.mjs';
+import { AgyLimitPoller } from './agy-limits.mjs';
 import { taskbarSnapshot } from './taskbar.mjs';
 import { codexParser } from './parsers/codex.mjs';
 import { claudeParser } from './parsers/claude.mjs';
@@ -35,6 +36,11 @@ const claudeLimits = new ClaudeLimitPoller({
   onChange: notifyClients,
 });
 
+const agyLimits = new AgyLimitPoller({
+  activityPath: configuration.agyActivityPath,
+  onChange: notifyClients,
+});
+
 const scanners = configuration.sources.map(
   ({ provider, root }) =>
     new SessionScanner({
@@ -58,7 +64,7 @@ const serviceState = () => {
 };
 
 const taskbarResponse = () => ({
-  ...taskbarSnapshot(database, { claude: claudeLimits.snapshot() }),
+  ...taskbarSnapshot(database, { claude: claudeLimits.snapshot(), agy: agyLimits.snapshot() }),
   state: serviceState(),
 });
 
@@ -91,7 +97,7 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 200, taskbarResponse());
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/limits') {
-      return sendJson(response, 200, { claude: claudeLimits.snapshot(), codex: database.rateLimits('codex') });
+      return sendJson(response, 200, { claude: claudeLimits.snapshot(), codex: database.rateLimits('codex'), agy: agyLimits.snapshot() });
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/health') {
       return sendJson(response, 200, {
@@ -102,6 +108,7 @@ const server = http.createServer(async (request, response) => {
         counts: database.counts(),
         scanners: scanners.map((scanner) => scanner.snapshot()),
         claudeLimits: { status: claudeLimits.snapshot().status, checkedAt: claudeLimits.snapshot().checkedAt },
+        agyLimits: { status: agyLimits.snapshot().status, checkedAt: agyLimits.snapshot().checkedAt },
       });
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/turns') {
@@ -120,6 +127,7 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'POST' && requestUrl.pathname === '/api/rescan') {
       for (const scanner of scanners) scanner.fullScan().catch((error) => console.error(error));
       claudeLimits.poll().catch((error) => console.error(error));
+      agyLimits.poll().catch((error) => console.error(error));
       return sendJson(response, 202, { accepted: true });
     }
     if (request.method === 'POST' && requestUrl.pathname === '/api/refresh') {
@@ -128,6 +136,7 @@ const server = http.createServer(async (request, response) => {
       await withTimeout(Promise.allSettled([
         ...scanners.map((scanner) => scanner.fullScan()),
         claudeLimits.poll(),
+        agyLimits.poll(),
       ]), REFRESH_TIMEOUT_MS);
       return sendJson(response, 200, taskbarResponse());
     }
@@ -158,6 +167,7 @@ server.listen(configuration.port, configuration.host, () => {
     scanner.start().catch((error) => console.error(`${scanner.provider} scanner startup failed:`, error));
   }
   claudeLimits.start();
+  agyLimits.start();
 });
 
 const heartbeat = setInterval(() => {
@@ -169,6 +179,7 @@ async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down.`);
   clearInterval(heartbeat);
   claudeLimits.stop();
+  agyLimits.stop();
   await Promise.all(scanners.map((scanner) => scanner.stop()));
   for (const response of eventClients) response.end();
   await new Promise((resolve) => server.close(resolve));
