@@ -40,7 +40,7 @@ namespace AgentUsageTaskbar
     {
         public List<ProviderInfo> Providers = new List<ProviderInfo>();
         // Service option: run `agy models` to renew agy's login before it expires.
-        public bool AgyAutoRenew = true;
+        public bool AgyAutoRenew = false;
 
         public static UsageSnapshot Parse(string json)
         {

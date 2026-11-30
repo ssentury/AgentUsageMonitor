@@ -4,7 +4,7 @@ import fs from 'node:fs';
 // Unknown keys in the file are kept so an older service never drops a newer option.
 export const DEFAULT_SETTINGS = Object.freeze({
   // Run `agy models` shortly before agy's login token expires so agy refreshes it.
-  agyAutoRenew: true,
+  agyAutoRenew: false,
 });
 
 export class ServiceSettings {

@@ -67,7 +67,7 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
   monitor runs `agy models` (hidden, a few seconds, no model quota) so agy refreshes
   its own login; the monitor itself never uses the refresh token. If that fails,
   the last values are dimmed behind a yellow dot and the renewal is retried every
-  ten minutes. The renewal can be switched off in the taskbar card's menu
+  ten minutes. The renewal is off by default; switch it on in the taskbar card's menu
   (`agyAutoRenew` in `%USERPROFILE%\.agent-usage-monitor\settings.json`, changed
   through `PUT /api/settings`); then the values stay dimmed until agy runs again.
   The "Gemini Models" quota group is shown as `5h`/`7d`; other groups (for example

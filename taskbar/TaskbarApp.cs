@@ -294,7 +294,7 @@ namespace AgentUsageTaskbar
                 Id = "agy-renew",
                 Text = "AGY 로그인 자동 갱신",
                 Kind = MenuKind.Switch,
-                On = _snapshot?.AgyAutoRenew ?? true,
+                On = _snapshot?.AgyAutoRenew ?? false,
                 // The option lives in the service.
                 Enabled = _snapshot != null && !Offline,
             });
@@ -312,7 +312,7 @@ namespace AgentUsageTaskbar
                 else if (id == "prices") OpenUrl("/prices.html");
                 else if (id == "start-service") StartService();
                 else if (id == "exit") ExitThread();
-                else if (id == "agy-renew") await SetAgyAutoRenewAsync(!(_snapshot?.AgyAutoRenew ?? true));
+                else if (id == "agy-renew") await SetAgyAutoRenewAsync(!(_snapshot?.AgyAutoRenew ?? false));
                 else if (id.StartsWith("provider:", StringComparison.Ordinal)) ToggleProvider(id.Substring("provider:".Length));
                 else if (id.StartsWith("expand:", StringComparison.Ordinal)) ToggleExpanded(id.Substring("expand:".Length));
             }
