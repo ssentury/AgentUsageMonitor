@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 
 const BASE_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:';
 const CREDENTIAL_TARGET = 'gemini:antigravity';
@@ -8,11 +9,16 @@ const IDLE_INTERVAL_MS = 300_000;
 const MIN_POKE_INTERVAL_MS = 30_000;
 const TICK_MS = 15_000;
 const RATE_LIMIT_BACKOFF_MS = 300_000;
+// agy's token lasts about an hour, and agy refreshes it only once it is (almost) expired, so the
+// monitor runs `agy models` (no model quota) when it sees an expiring token; at most once per
+// RENEW_MIN_INTERVAL_MS. agy's OAuth client treats tokens as expired 10 s early.
+const RENEW_AHEAD_MS = 10_000;
+const RENEW_MIN_INTERVAL_MS = 10 * 60_000;
 const BUCKET_WINDOWS = { '5h': '5h', weekly: '7d' };
 const WINDOW_MINUTES = { '5h': 300, '7d': 10080 };
 
 export const NEEDS_AGY_MESSAGE =
-  'AGY 로그인 토큰이 만료되었습니다. 터미널에서 agy를 한 번 실행하면(예: `agy models`) 자동으로 복구됩니다.';
+  'AGY 로그인 토큰이 만료되었고 자동 갱신(agy models)도 실패했습니다. 터미널에서 agy를 실행해 로그인 상태를 확인하세요.';
 
 // Reads agy's OAuth access token from Windows Credential Manager. Only the access token and its
 // expiry leave the PowerShell process; the refresh token is never read into this service.
@@ -61,11 +67,22 @@ export function readAgyToken() {
   });
 }
 
+// Runs `agy models` so agy refreshes the token it keeps in Credential Manager. The monitor never
+// touches the refresh token itself; agy does the refresh and writes its own credential.
+export function renewAgyToken(agyPath) {
+  if (process.platform !== 'win32' || !agyPath) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    execFile(agyPath, ['models'], { cwd: os.homedir(), windowsHide: true, timeout: 60_000 }, (error) => resolve(!error));
+  });
+}
+
 // Polls Antigravity (agy) plan usage with the token agy keeps in Windows Credential Manager.
 // The token is only read and sent to Google's Antigravity endpoint; it is never refreshed, logged, or stored.
 export class AgyLimitPoller {
-  constructor({ readToken = readAgyToken, activityPath, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
+  constructor({ readToken = readAgyToken, agyPath, renewToken = () => renewAgyToken(agyPath), activityPath, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
     this.readToken = readToken;
+    this.renewToken = renewToken;
+    this.lastRenewAt = -Infinity;
     this.activityPath = activityPath;
     this.fetchImpl = fetchImpl;
     this.now = now;
@@ -129,6 +146,22 @@ export class AgyLimitPoller {
     if (this.now() - this.lastPollAt >= (active ? ACTIVE_INTERVAL_MS : IDLE_INTERVAL_MS)) return this.poll();
   }
 
+  // Asks agy to refresh its login, then reads the token again. Returns the old token if that fails.
+  async #renew(token) {
+    if (this.now() - this.lastRenewAt < RENEW_MIN_INTERVAL_MS) return token;
+    this.lastRenewAt = this.now();
+    try {
+      if (!(await this.renewToken())) {
+        this.logger.error('agy could not refresh its login (agy models failed).');
+        return token;
+      }
+      return (await this.readToken()) || token;
+    } catch (error) {
+      this.logger.error(`agy login refresh failed: ${error.message}`);
+      return token;
+    }
+  }
+
   async #fetchLimits() {
     let token;
     try {
@@ -138,7 +171,8 @@ export class AgyLimitPoller {
       return failure('AGY 자격 증명을 읽지 못했습니다.', this.state.limits);
     }
     if (!token) return needsAgy('agy 로그인 정보가 없습니다. 터미널에서 agy를 실행해 로그인하세요.', this.state.limits);
-    // agy refreshes the token only while it runs; an expired one is not sent.
+    if (Number.isFinite(token.expiresAt) && token.expiresAt - RENEW_AHEAD_MS <= this.now()) token = await this.#renew(token);
+    // An expired token is never sent.
     if (Number.isFinite(token.expiresAt) && token.expiresAt <= this.now()) return needsAgy(NEEDS_AGY_MESSAGE, this.state.limits);
 
     const userAgent = `antigravity/${token.clientVersion || FALLBACK_CLIENT_VERSION} windows/amd64`;

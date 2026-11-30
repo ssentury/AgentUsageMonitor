@@ -54,7 +54,7 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
     with the access token agy keeps in Windows Credential
     Manager (`gemini:antigravity`). Only the access token and its expiry are read.
 
-  Tokens are never refreshed, logged, or stored elsewhere.
+  Tokens are never refreshed by the monitor, logged, or stored elsewhere.
 - **Claude plan usage is an unofficial endpoint** and may change. When the stored CLI
   token has expired (for example if you only use the desktop app), the indicator
   dims the last values behind a yellow dot (or shows *CLI 로그인 필요* when there
@@ -63,9 +63,11 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
   CLI use), the CLI clears the stored tokens and `claude` alone no longer works; run
   `claude auth login` instead.
 - **AGY plan usage is also unofficial.** agy refreshes its token only while it
-  runs, so the token lasts about an hour after agy was last used. After that the
-  last values are dimmed behind a yellow dot until agy runs again (any command,
-  for example `agy models`). The "Gemini Models" quota group is shown as
+  runs, and the token lasts about an hour. When it expires the
+  monitor runs `agy models` (hidden, a few seconds, no model quota) so agy refreshes
+  its own login; the monitor itself never uses the refresh token. If that fails,
+  the last values are dimmed behind a yellow dot and the renewal is retried every
+  ten minutes. The "Gemini Models" quota group is shown as
   `5h`/`7d`; other groups (for example `7d Claude/GPT`) appear in the hover
   details. The service only reports the Gemini group to Antigravity 2.x clients,
   so requests carry the installed Antigravity IDE's version

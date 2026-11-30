@@ -38,6 +38,7 @@ const claudeLimits = new ClaudeLimitPoller({
 
 const agyLimits = new AgyLimitPoller({
   activityPath: configuration.agyActivityPath,
+  agyPath: configuration.agyExecutablePath,
   onChange: notifyClients,
 });
 

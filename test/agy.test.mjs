@@ -82,3 +82,51 @@ test('concurrent agy polls share one request', async () => {
   assert.equal(calls, 1);
   assert.equal(poller.snapshot().status, 'ok');
 });
+
+test('agy poller runs agy to refresh an expiring token, at most every ten minutes', async () => {
+  let now = NOW;
+  let token = { accessToken: 'old-token', expiresAt: NOW + 5_000 };
+  let renewals = 0;
+  let renewWorks = true;
+  const sent = [];
+  const poller = new AgyLimitPoller({
+    readToken: async () => token,
+    renewToken: async () => {
+      renewals += 1;
+      if (renewWorks) token = { accessToken: 'new-token', expiresAt: now + 3600_000 };
+      return renewWorks;
+    },
+    fetchImpl: async (url, options) => {
+      sent.push(options.headers.Authorization);
+      return new Response(JSON.stringify(SUMMARY), { status: 200 });
+    },
+    now: () => now,
+    logger: { error() {} },
+  });
+
+  await poller.poll();
+  assert.equal(renewals, 1);
+  assert.deepEqual(sent, ['Bearer new-token']);
+  assert.equal(poller.snapshot().status, 'ok');
+
+  // A fresh token is used as is.
+  now += 60_000;
+  await poller.poll();
+  assert.equal(renewals, 1);
+
+  // When agy cannot refresh, an expired token is not sent and the retry waits ten minutes.
+  renewWorks = false;
+  now = token.expiresAt + 1;
+  await poller.poll();
+  assert.equal(renewals, 2);
+  assert.equal(sent.length, 2);
+  assert.equal(poller.snapshot().status, 'needs-cli');
+  now += 60_000;
+  await poller.poll();
+  assert.equal(renewals, 2);
+  now += 10 * 60_000;
+  renewWorks = true;
+  await poller.poll();
+  assert.equal(renewals, 3);
+  assert.equal(poller.snapshot().status, 'ok');
+});
