@@ -106,6 +106,16 @@ test('codex rate limits keep the newest observation and feed the taskbar snapsho
   const snapshot = taskbarSnapshot(database, { claude: { status: 'needs-cli', message: 'run cli', limits: [] } });
   const codex = snapshot.providers.find((provider) => provider.id === 'codex');
   assert.deepEqual(codex.limits.map((limit) => [limit.window, limit.usedPercent]), [['7d', 12]]);
+
+  // A later plan (here free, 30d only) replaces the earlier windows instead of stacking on them.
+  const thirtyDay = { limit_id: 'codex', primary: { used_percent: 29, window_minutes: 43200, resets_at: future } };
+  writeJsonl(path.join(sessions, 'b.jsonl'), [
+    { timestamp: new Date().toISOString(), type: 'session_meta', payload: { id: 's2', cwd: 'D:/x' } },
+    { timestamp: new Date(Date.now() + 1000).toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits: thirtyDay } },
+  ]);
+  await scanner.fullScan();
+  const later = taskbarSnapshot(database).providers.find((provider) => provider.id === 'codex');
+  assert.deepEqual(later.limits.map((limit) => [limit.window, limit.usedPercent]), [['30d', 29]]);
   assert.equal(snapshot.providers.find((provider) => provider.id === 'claude').limitStatus, 'needs-cli');
 });
 
@@ -134,7 +144,7 @@ test('claude usage poller reports needs-cli for expired tokens without calling t
   writeToken(Date.now() + 3600_000);
   await poller.poll();
   assert.equal(poller.snapshot().status, 'ok');
-  assert.deepEqual(poller.snapshot().limits.map((limit) => [limit.window, limit.usedPercent]), [['5h', 42], ['7d', 18.5]]);
+  assert.deepEqual(poller.snapshot().limits.map((limit) => [limit.window, limit.usedPercent]), [['5h', 42], ['7d', 18.5], ['extra_usage', 0]]);
 });
 
 test('claude usage parser rejects unknown formats', () => {
@@ -162,3 +172,38 @@ function assistant(timestamp, id, requestId, output, stopReason, extra = {}) {
 function writeJsonl(filePath, rows) {
   fs.writeFileSync(filePath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
 }
+
+test('claude usage labels model windows and skips windows the plan does not have', () => {
+  const soon = new Date(Date.now() + 3600_000).toISOString();
+  const limits = parseUsage({
+    five_hour: { utilization: 10, resets_at: soon },
+    seven_day: { utilization: 20, resets_at: soon },
+    seven_day_fable: { utilization: 30, resets_at: soon },
+    seven_day_opus: null,
+    seven_day_sonnet: { utilization: null, resets_at: null },
+    extra_usage: { is_enabled: true, utilization: null },
+  });
+  assert.equal(parseUsage({ extra_usage: { is_enabled: false, utilization: null } })[0].disabled, true);
+  assert.deepEqual(limits.map((limit) => [limit.window, limit.usedPercent, limit.windowMinutes]), [
+    ['5h', 10, 300], ['7d', 20, 10080], ['7d Fable', 30, 10080], ['extra_usage', 0, null],
+  ]);
+});
+
+test('claude usage reads model-scoped windows from the limits array', () => {
+  const soon = new Date(Date.now() + 3600_000).toISOString();
+  const limits = parseUsage({
+    five_hour: { utilization: 1, resets_at: soon },
+    seven_day: { utilization: 7, resets_at: soon },
+    seven_day_opus: { utilization: 3, resets_at: soon },
+    limits: [
+      { kind: 'session', group: 'session', percent: 1, resets_at: soon, scope: null },
+      { kind: 'weekly_all', group: 'weekly', percent: 7, resets_at: soon, scope: null },
+      { kind: 'weekly_scoped', group: 'weekly', percent: 9, resets_at: soon, scope: { model: { id: null, display_name: 'Fable' } } },
+      { kind: 'weekly_scoped', group: 'weekly', percent: 3, resets_at: soon, scope: { model: { display_name: 'Opus' } } },
+    ],
+    extra_usage: { is_enabled: false, utilization: null },
+  });
+  assert.deepEqual(limits.map((limit) => [limit.window, limit.usedPercent, limit.windowMinutes]), [
+    ['5h', 1, 300], ['7d', 7, 10080], ['7d Opus', 3, 10080], ['7d Fable', 9, 10080], ['extra_usage', 0, null],
+  ]);
+});

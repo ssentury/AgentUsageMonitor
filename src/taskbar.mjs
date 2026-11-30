@@ -55,7 +55,8 @@ function recentFiveHourPercent(database, id, fiveHour, now) {
 
 // Compact per-provider state for the Windows taskbar indicator (polled every second).
 // limitStates maps a provider id to its poller snapshot ({ claude, agy }).
-export function taskbarSnapshot(database, limitStates = {}, now = Date.now()) {
+// settings are the service options the indicator can change (see settings.mjs).
+export function taskbarSnapshot(database, limitStates = {}, now = Date.now(), settings = {}) {
   const recent = database.providerCost(new Date(now - RATE_WINDOW_SECONDS * 1000).toISOString());
   const today = database.providerCost(periodStartIso('today'));
   const month = database.providerCost(new Date(now - 30 * 86_400_000).toISOString());
@@ -85,11 +86,15 @@ export function taskbarSnapshot(database, limitStates = {}, now = Date.now()) {
         : limit)),
     };
   });
-  return { at: new Date(now).toISOString(), rateWindowSeconds: RATE_WINDOW_SECONDS, providers };
+  return { at: new Date(now).toISOString(), rateWindowSeconds: RATE_WINDOW_SECONDS, providers, settings };
 }
 
+// Only the windows from the newest observation: plans differ (free has 30d, Plus 5h/7d, Pro 7d)
+// and a window from an earlier plan would otherwise linger. Primary and secondary share one timestamp.
 function codexLimits(database, now) {
-  return database.rateLimits('codex').map((row) => {
+  const rows = database.rateLimits('codex');
+  const newest = Math.max(...rows.map((row) => Date.parse(row.observedAt) || 0));
+  return rows.filter((row) => (Date.parse(row.observedAt) || 0) === newest).map((row) => {
     const expired = row.resetsAt && Date.parse(row.resetsAt) <= now;
     // After the reset time the window restarts; any new use would log a fresh value.
     return { window: row.windowKey, usedPercent: expired ? 0 : row.usedPercent, windowMinutes: row.windowMinutes, resetsAt: expired ? null : row.resetsAt };

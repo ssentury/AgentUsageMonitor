@@ -10,11 +10,64 @@ using System.Windows.Forms;
 
 namespace AgentUsageTaskbar
 {
-    // Hover card above the taskbar: one gauge per usage window with reset times and status notes.
-    // Everything is painted into a bitmap so the layout stays fixed while values tick every second.
+    internal enum PopupPage { Main, Menu }
+
+    internal enum MenuKind { Command, Check, Switch, Header, Separator }
+
+    // One row on the card's menu page.
+    internal sealed class MenuEntry
+    {
+        public string Id;
+        public string Text;
+        public MenuKind Kind = MenuKind.Command;
+        public bool On;
+        public bool Enabled = true;
+    }
+
+    // Everything the card shows; rebuilt by TaskbarApp on every refresh.
+    internal sealed class PopupModel
+    {
+        public UsageSnapshot Snapshot;
+        public bool Offline;
+        public bool LightTheme;
+        public bool Refreshing;
+        public ICollection<string> VisibleIds;
+        // Provider ids whose extra windows (model-specific, extra usage) are unfolded.
+        public ICollection<string> Expanded = new HashSet<string>();
+        public List<MenuEntry> Menu = new List<MenuEntry>();
+        public float Scale = 1;
+    }
+
+    // A clickable area on the painted card.
+    internal sealed class HotSpot
+    {
+        public RectangleF Rect;
+        public string Id;
+    }
+
+    // Hover card above the taskbar: one gauge per usage window, a footer with refresh and menu
+    // buttons, and a menu page that slides in from the right. Everything is painted into a bitmap
+    // (controls included) so the layout stays fixed while values tick every second; clicks are
+    // matched against the hot spots recorded while painting.
     internal sealed class DetailsPopup : Form
     {
+        private const double SlideMilliseconds = 220;
+
+        private readonly Timer _slideTimer = new Timer { Interval = 15 };
         private Bitmap _image;
+        private List<HotSpot> _spots = new List<HotSpot>();
+        private PopupModel _model;
+        private Rectangle _anchor;
+        private PopupPage _page = PopupPage.Main;
+        private string _hover;
+        private string _pressed;
+
+        private PopupPage _slideFrom;
+        private DateTime _slideStart;
+        private Bitmap _fromImage, _toImage;
+
+        // Raised for clicks the card does not handle itself (everything but menu/back).
+        public event EventHandler<string> ActionClicked;
 
         public DetailsPopup()
         {
@@ -24,7 +77,10 @@ namespace AgentUsageTaskbar
             TopMost = true;
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None;
+            _slideTimer.Tick += (s, e) => SlideStep();
         }
+
+        public PopupPage Page => _page;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -39,6 +95,17 @@ namespace AgentUsageTaskbar
             }
         }
 
+        protected override void WndProc(ref Message message)
+        {
+            // Clicking a button must not take focus from the window the user is working in.
+            if (message.Msg == Native.WM_MOUSEACTIVATE)
+            {
+                message.Result = (IntPtr)Native.MA_NOACTIVATE;
+                return;
+            }
+            base.WndProc(ref message);
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -48,25 +115,170 @@ namespace AgentUsageTaskbar
             catch (EntryPointNotFoundException) { }
         }
 
-        public void ShowAbove(Rectangle anchor, UsageSnapshot snapshot, bool offline, bool lightTheme, bool refreshing, ICollection<string> visibleIds, float scale)
+        public void ShowAbove(Rectangle anchor, PopupModel model)
         {
-            var image = Render(snapshot, offline, lightTheme, refreshing, visibleIds, scale, DateTime.Now);
-            _image?.Dispose();
-            _image = image;
-            BackColor = Palette.For(lightTheme).Background;
+            _anchor = anchor;
+            _model = model;
+            BackColor = Palette.For(model.LightTheme).Background;
             if (IsHandleCreated)
             {
                 // Windows 11 draws the rounded outline; match it to the theme.
-                var border = ColorTranslator.ToWin32(Palette.For(lightTheme).Border);
+                var border = ColorTranslator.ToWin32(Palette.For(model.LightTheme).Border);
                 try { Native.DwmSetWindowAttribute(Handle, Native.DWMWA_BORDER_COLOR, ref border, sizeof(int)); }
                 catch (DllNotFoundException) { }
                 catch (EntryPointNotFoundException) { }
             }
-            var screen = Screen.FromRectangle(anchor).Bounds;
-            var x = Math.Max(screen.Left + 4, Math.Min(anchor.Left, screen.Right - image.Width - 4));
-            Bounds = new Rectangle(x, anchor.Top - image.Height - (int)(8 * scale), image.Width, image.Height);
-            Invalidate();
+            if (Sliding)
+            {
+                RenderSlidePages();
+                SlideStep();
+            }
+            else
+            {
+                Present();
+            }
             if (!Visible) Show();
+        }
+
+        // Switches between the usage page and the menu page; the menu comes in from the right.
+        public void ShowPage(PopupPage page, bool animate)
+        {
+            if (page == _page && !Sliding) return;
+            var from = _page;
+            _page = page;
+            _hover = null;
+            _pressed = null;
+            StopSlide();
+            if (_model == null) return;
+            if (!animate || !Visible)
+            {
+                Present();
+                return;
+            }
+            _slideFrom = from;
+            RenderSlidePages();
+            _slideStart = DateTime.UtcNow;
+            _slideTimer.Start();
+            SlideStep();
+        }
+
+        private bool Sliding => _slideTimer.Enabled;
+
+        private void Present()
+        {
+            var image = Render(_model, _page, _hover, DateTime.Now, out var spots);
+            SetImage(image);
+            _spots = spots;
+        }
+
+        private void SetImage(Bitmap image)
+        {
+            _image?.Dispose();
+            _image = image;
+            var scale = _model?.Scale > 0 ? _model.Scale : 1f;
+            var screen = Screen.FromRectangle(_anchor).Bounds;
+            var x = Math.Max(screen.Left + 4, Math.Min(_anchor.Left, screen.Right - image.Width - 4));
+            Bounds = new Rectangle(x, _anchor.Top - image.Height - (int)(8 * scale), image.Width, image.Height);
+            Invalidate();
+        }
+
+        private void RenderSlidePages()
+        {
+            _fromImage?.Dispose();
+            _toImage?.Dispose();
+            _fromImage = Render(_model, _slideFrom, null, DateTime.Now, out _);
+            _toImage = Render(_model, _page, null, DateTime.Now, out _);
+        }
+
+        private void SlideStep()
+        {
+            if (_fromImage == null || _toImage == null) return;
+            var t = (DateTime.UtcNow - _slideStart).TotalMilliseconds / SlideMilliseconds;
+            if (t >= 1)
+            {
+                StopSlide();
+                Present();
+                return;
+            }
+            var eased = 1 - Math.Pow(1 - Math.Max(0, t), 3);
+            var width = _toImage.Width;
+            var height = (int)Math.Round(_fromImage.Height + (_toImage.Height - _fromImage.Height) * eased);
+            // Going to the menu, both pages move left; coming back, both move right.
+            var direction = _page == PopupPage.Menu ? 1 : -1;
+            var frame = new Bitmap(width, height, PixelFormat.Format32bppRgb);
+            frame.SetResolution(96f, 96f);
+            using (var graphics = Graphics.FromImage(frame))
+            {
+                graphics.Clear(Palette.For(_model.LightTheme).Background);
+                var offset = (int)Math.Round(eased * width);
+                graphics.DrawImage(_fromImage, new Rectangle(-direction * offset, 0, _fromImage.Width, _fromImage.Height));
+                graphics.DrawImage(_toImage, new Rectangle(direction * (width - offset), 0, _toImage.Width, _toImage.Height));
+            }
+            _spots = new List<HotSpot>();
+            SetImage(frame);
+            Update();
+        }
+
+        private void StopSlide()
+        {
+            _slideTimer.Stop();
+            _fromImage?.Dispose();
+            _toImage?.Dispose();
+            _fromImage = _toImage = null;
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible) return;
+            // The card always opens on the usage page.
+            StopSlide();
+            _page = PopupPage.Main;
+            _hover = null;
+            _pressed = null;
+        }
+
+        private string Hit(Point point)
+        {
+            if (Sliding) return null;
+            return _spots.LastOrDefault(spot => spot.Rect.Contains(point))?.Id;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var id = Hit(e.Location);
+            Cursor = id != null ? Cursors.Hand : Cursors.Default;
+            if (id == _hover || Sliding) return;
+            _hover = id;
+            Present();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hover == null) return;
+            _hover = null;
+            if (Visible && !Sliding && _model != null) Present();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left) _pressed = Hit(e.Location);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            var id = Hit(e.Location);
+            var pressed = _pressed;
+            _pressed = null;
+            if (id == null || id != pressed) return;
+            if (id == "menu") ShowPage(PopupPage.Menu, true);
+            else if (id == "back") ShowPage(PopupPage.Main, true);
+            else ActionClicked?.Invoke(this, id);
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -82,29 +294,39 @@ namespace AgentUsageTaskbar
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _image?.Dispose();
+            if (disposing)
+            {
+                StopSlide();
+                _slideTimer.Dispose();
+                _image?.Dispose();
+            }
             base.Dispose(disposing);
         }
 
+        // Windows always visible on the card; the rest (model-specific windows, extra usage)
+        // folds under the chevron next to the provider name.
+        internal static bool IsMainWindow(string window) => window == "5h" || window == "7d" || window == "30d";
+
         // Pure rendering so the card can be checked without a taskbar (see TASKBAR.md).
-        internal static Bitmap Render(UsageSnapshot snapshot, bool offline, bool lightTheme, bool refreshing, ICollection<string> visibleIds, float scale, DateTime now)
+        internal static Bitmap Render(PopupModel model, PopupPage page, string hover, DateTime now, out List<HotSpot> spots)
         {
-            scale = scale > 0 ? scale : 1;
-            using (var card = new Card(Palette.For(lightTheme), scale, now))
+            var scale = model.Scale > 0 ? model.Scale : 1;
+            using (var card = new Card(Palette.For(model.LightTheme), scale, now, hover))
             {
                 int height;
                 using (var probe = new Bitmap(1, 1))
                 using (var graphics = Graphics.FromImage(probe))
                 {
-                    height = card.Paint(graphics, snapshot, offline, refreshing, visibleIds);
+                    height = card.Paint(graphics, model, page);
                 }
                 var bitmap = new Bitmap(card.Width, height, PixelFormat.Format32bppRgb);
                 bitmap.SetResolution(96f, 96f);
                 using (var graphics = Graphics.FromImage(bitmap))
                 {
                     graphics.Clear(card.Colors.Background);
-                    card.Paint(graphics, snapshot, offline, refreshing, visibleIds);
+                    card.Paint(graphics, model, page);
                 }
+                spots = card.Spots;
                 return bitmap;
             }
         }
@@ -141,18 +363,21 @@ namespace AgentUsageTaskbar
         {
             public readonly Palette Colors;
             public readonly int Width;
+            public List<HotSpot> Spots = new List<HotSpot>();
             private readonly float _scale;
             private readonly DateTime _now;
+            private readonly string _hover;
             private readonly Font _title, _body, _bodyBold, _small, _pill;
             private readonly float _padding;
             private Graphics _g;
             private float _y;
 
-            public Card(Palette colors, float scale, DateTime now)
+            public Card(Palette colors, float scale, DateTime now, string hover)
             {
                 Colors = colors;
                 _scale = scale;
                 _now = now;
+                _hover = hover;
                 Width = (int)Math.Round(312 * scale);
                 _padding = 16 * scale;
                 _title = new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -165,41 +390,51 @@ namespace AgentUsageTaskbar
             private float S(float value) => value * _scale;
             private float Left => _padding;
             private float Right => Width - _padding;
+            private bool IsLight => Colors == Palette.For(true);
 
-            public int Paint(Graphics graphics, UsageSnapshot snapshot, bool offline, bool refreshing, ICollection<string> visibleIds)
+            public int Paint(Graphics graphics, PopupModel model, PopupPage page)
             {
                 _g = graphics;
                 _g.PageUnit = GraphicsUnit.Pixel;
                 _g.SmoothingMode = SmoothingMode.AntiAlias;
                 // The card is opaque, so ClearType can blend against the real background.
                 _g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                Spots = new List<HotSpot>();
                 _y = S(14);
-
-                if (offline || snapshot == null)
-                {
-                    Header("Agent Usage", Colors.Muted, Colors.Muted, "꺼짐", BandRenderer.DangerColor);
-                    _y += S(6);
-                    Wrapped("모니터 서비스에 연결할 수 없습니다.", _body, Colors.Foreground);
-                    Wrapped("우클릭 → '서비스 시작'으로 다시 켤 수 있습니다.", _small, Colors.Muted);
-                }
-                else
-                {
-                    var providers = BandRenderer.VisibleProviders(snapshot, visibleIds).ToList();
-                    for (var index = 0; index < providers.Count; index++)
-                    {
-                        if (index > 0) Divider();
-                        Provider(providers[index], refreshing);
-                    }
-                    if (providers.Count == 0) Wrapped("표시할 항목이 없습니다. 우클릭 메뉴에서 고르세요.", _body, Colors.Muted);
-                }
-
-                Divider();
-                Text(refreshing ? "새로고침 중…" : "클릭  새로고침   ·   우클릭  메뉴", _small, Colors.Muted, Left, _y);
-                _y += LineHeight(_small) + S(12);
+                if (page == PopupPage.Menu) PaintMenu(model);
+                else PaintMain(model);
                 return (int)Math.Ceiling(_y);
             }
 
-            private void Provider(ProviderInfo provider, bool refreshing)
+            #region Usage page
+
+            private void PaintMain(PopupModel model)
+            {
+                var snapshot = model.Snapshot;
+                if (model.Offline || snapshot == null)
+                {
+                    Header("Agent Usage", Colors.Muted, Colors.Muted, "꺼짐", BandRenderer.DangerColor, null, false);
+                    _y += S(6);
+                    Wrapped("모니터 서비스에 연결할 수 없습니다.", _body, Colors.Foreground);
+                    Wrapped("메뉴 → '서비스 시작'으로 다시 켤 수 있습니다.", _small, Colors.Muted);
+                }
+                else
+                {
+                    var providers = BandRenderer.VisibleProviders(snapshot, model.VisibleIds).ToList();
+                    for (var index = 0; index < providers.Count; index++)
+                    {
+                        if (index > 0) Divider();
+                        Provider(providers[index], model.Refreshing, model.Expanded.Contains(providers[index].Id));
+                    }
+                    if (providers.Count == 0) Wrapped("표시할 항목이 없습니다. 메뉴에서 고르세요.", _body, Colors.Muted);
+                }
+
+                Divider();
+                Footer(model.Refreshing);
+                _y += S(12);
+            }
+
+            private void Provider(ProviderInfo provider, bool refreshing, bool expanded)
             {
                 var accent = BandRenderer.ProviderColor(provider, Colors.Foreground);
                 string status = null;
@@ -208,7 +443,9 @@ namespace AgentUsageTaskbar
                 else if (provider.LimitStatus == "error") { status = "조회 실패"; statusColor = BandRenderer.DangerColor; }
                 else if (provider.Active) { status = "사용 중"; statusColor = BandRenderer.ActiveColor; }
                 else if (provider.HasUsage) { status = "대기"; }
-                Header(provider.Label, accent, provider.Active ? BandRenderer.ActiveColor : accent, status, statusColor);
+                var extra = provider.Limits.Where(item => !IsMainWindow(item.Window)).ToList();
+                Header(provider.Label, accent, provider.Active ? BandRenderer.ActiveColor : accent, status, statusColor,
+                    extra.Count > 0 ? "expand:" + provider.Id : null, expanded);
 
                 // Providers without local logs (AGY) have plan usage only, no API-equivalent spend.
                 if (provider.HasUsage)
@@ -225,7 +462,7 @@ namespace AgentUsageTaskbar
 
                 _y += S(6);
                 var fiveHour = provider.Limits.FirstOrDefault(item => item.Window == "5h");
-                foreach (var limit in provider.Limits)
+                foreach (var limit in provider.Limits.Where(item => IsMainWindow(item.Window) || expanded))
                 {
                     Gauge(limit, accent, refreshing, limit == fiveHour ? provider.ExhaustSeconds : null);
                 }
@@ -252,7 +489,8 @@ namespace AgentUsageTaskbar
                 }
             }
 
-            private void Header(string label, Color accent, Color dot, string status, Color statusColor)
+            // expandId: hot spot id of the fold chevron drawn right after the label, or null for none.
+            private void Header(string label, Color accent, Color dot, string status, Color statusColor, string expandId, bool expanded)
             {
                 var height = LineHeight(_title);
                 var dotSize = S(8);
@@ -260,7 +498,17 @@ namespace AgentUsageTaskbar
                 {
                     _g.FillEllipse(brush, Left, _y + (height - dotSize) / 2f, dotSize, dotSize);
                 }
-                Text(label, _title, accent, Left + dotSize + S(8), _y);
+                var labelX = Left + dotSize + S(8);
+                Text(label, _title, accent, labelX, _y);
+                if (expandId != null)
+                {
+                    var size = S(22);
+                    var box = new RectangleF(labelX + Measure(label, _title).Width + S(4), _y + (height - size) / 2f, size, size);
+                    var hovered = _hover == expandId;
+                    if (hovered) FillRounded(box, S(6), HoverFill());
+                    Chevron(box, expanded ? -1 : 1, hovered ? Colors.Foreground : Colors.Muted);
+                    AddSpot(expandId, box);
+                }
                 if (!string.IsNullOrEmpty(status))
                 {
                     var size = Measure(status, _pill);
@@ -268,7 +516,7 @@ namespace AgentUsageTaskbar
                     var pillWidth = size.Width + S(16);
                     var rect = new RectangleF(Right - pillWidth, _y + (height - pillHeight) / 2f, pillWidth, pillHeight);
                     using (var path = Rounded(rect, pillHeight / 2f))
-                    using (var brush = new SolidBrush(Mix(Colors.Background, statusColor, Colors == Palette.For(true) ? 0.14 : 0.2)))
+                    using (var brush = new SolidBrush(Mix(Colors.Background, statusColor, IsLight ? 0.14 : 0.2)))
                     {
                         _g.FillPath(brush, path);
                         Text(status, _pill, statusColor, rect.Left + S(8), rect.Top + (pillHeight - size.Height) / 2f, brush.Color);
@@ -284,13 +532,15 @@ namespace AgentUsageTaskbar
                 var valueColor = dim ? Colors.Muted : limit.UsedPercent >= 70 ? level : Colors.Foreground;
 
                 var name = WindowName(limit.Window);
-                Text(name, _body, dim ? Colors.Muted : Colors.Foreground, Left, _y + Baseline(_bodyBold) - Baseline(_body));
-                var percent = Percent(limit.UsedPercent);
-                Text(percent, _bodyBold, valueColor, Right - Measure(percent, _bodyBold).Width, _y);
+                Text(name, _body, dim || limit.Disabled ? Colors.Muted : Colors.Foreground, Left, _y + Baseline(_bodyBold) - Baseline(_body));
+                var percent = limit.Disabled ? "사용 안 함" : Percent(limit.UsedPercent);
+                var percentFont = limit.Disabled ? _small : _bodyBold;
+                Text(percent, percentFont, limit.Disabled ? Colors.Muted : valueColor, Right - Measure(percent, percentFont).Width,
+                    _y + Baseline(_bodyBold) - Baseline(percentFont));
                 _y += LineHeight(_bodyBold) + S(3);
 
                 var bar = new RectangleF(Left, _y, Right - Left, S(6));
-                Bar(bar, limit.UsedPercent / 100.0, dim ? Colors.Muted : level, dim ? 0 : limit.RecentPercent / 100.0);
+                Bar(bar, limit.Disabled ? 0 : limit.UsedPercent / 100.0, dim ? Colors.Muted : level, dim ? 0 : limit.RecentPercent / 100.0);
                 var remaining = limit.ResetsAt.HasValue ? limit.ResetsAt.Value - _now : (TimeSpan?)null;
                 if (remaining.HasValue && limit.WindowMinutes.HasValue && limit.WindowMinutes.Value > 0)
                 {
@@ -300,7 +550,7 @@ namespace AgentUsageTaskbar
                 }
                 _y += bar.Height + S(4);
 
-                if (remaining.HasValue || limit.Stale)
+                if (!limit.Disabled && (remaining.HasValue || limit.Stale))
                 {
                     var left = remaining.HasValue ? "↻ " + Duration(remaining.Value) + " 후 초기화" : "초기화 시각 없음";
                     if (limit.Stale) left += " · 마지막 값";
@@ -319,6 +569,198 @@ namespace AgentUsageTaskbar
                     _y += LineHeight(_small);
                 }
                 _y += S(9);
+            }
+
+            // Refresh button on the left, menu button on the right.
+            private void Footer(bool refreshing)
+            {
+                var height = S(30);
+                var refreshText = refreshing ? "새로고침 중…" : "지금 새로고침";
+                var refreshWidth = Measure(refreshText, _body).Width + S(24);
+                var refresh = new RectangleF(Left - S(4), _y, refreshWidth, height);
+                Button(refresh, refreshing ? null : "refresh", refreshText, null);
+
+                var menuText = "메뉴";
+                var menuWidth = Measure(menuText, _body).Width + S(24) + S(18);
+                var menu = new RectangleF(Right + S(4) - menuWidth, _y, menuWidth, height);
+                Button(menu, "menu", menuText, MenuIcon);
+                _y += height;
+            }
+
+            // A soft filled button; id null draws it disabled.
+            private void Button(RectangleF rect, string id, string text, Action<RectangleF, Color> icon)
+            {
+                var hovered = id != null && _hover == id;
+                var fill = id == null ? Mix(Colors.Background, Colors.Foreground, 0.04)
+                    : Mix(Colors.Background, Colors.Foreground, hovered ? 0.13 : 0.07);
+                FillRounded(rect, S(6), fill);
+                var color = id == null ? Colors.Muted : Colors.Foreground;
+                var textWidth = Measure(text, _body).Width;
+                var iconWidth = icon != null ? S(18) : 0;
+                var x = rect.Left + (rect.Width - textWidth - iconWidth) / 2f;
+                if (icon != null)
+                {
+                    icon(new RectangleF(x, rect.Top + (rect.Height - S(12)) / 2f, S(12), S(12)), color);
+                    x += iconWidth;
+                }
+                Text(text, _body, color, x, rect.Top + (rect.Height - LineHeight(_body)) / 2f, fill);
+                if (id != null) AddSpot(id, rect);
+            }
+
+            private void MenuIcon(RectangleF box, Color color)
+            {
+                using (var pen = new Pen(color, Math.Max(1f, S(1.4f))) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    for (var line = 0; line < 3; line++)
+                    {
+                        var y = box.Top + S(2) + line * S(4);
+                        _g.DrawLine(pen, box.Left + S(1), y, box.Right - S(1), y);
+                    }
+                }
+            }
+
+            #endregion
+
+            #region Menu page
+
+            private void PaintMenu(PopupModel model)
+            {
+                // Back control: chevron and title form one button.
+                var height = LineHeight(_title) + S(8);
+                var title = "메뉴";
+                var back = new RectangleF(Left - S(6), _y - S(4), S(22) + Measure(title, _title).Width + S(14), height);
+                var hovered = _hover == "back";
+                if (hovered) FillRounded(back, S(6), HoverFill());
+                var chevron = new RectangleF(back.Left + S(2), back.Top + (back.Height - S(22)) / 2f, S(22), S(22));
+                SideChevron(chevron, hovered ? Colors.Foreground : Colors.Muted);
+                Text(title, _title, Colors.Foreground, chevron.Right + S(2), back.Top + (back.Height - LineHeight(_title)) / 2f,
+                    hovered ? HoverFill() : (Color?)null);
+                AddSpot("back", back);
+                _y = back.Bottom + S(8);
+
+                foreach (var entry in model.Menu)
+                {
+                    switch (entry.Kind)
+                    {
+                        case MenuKind.Header:
+                            _y += S(2);
+                            Text(entry.Text, _small, Colors.Muted, Left, _y);
+                            _y += LineHeight(_small) + S(4);
+                            break;
+                        case MenuKind.Separator:
+                            _y += S(2);
+                            using (var pen = new Pen(Colors.Divider, Math.Max(1f, S(1))))
+                            {
+                                _g.DrawLine(pen, Left, _y, Right, _y);
+                            }
+                            _y += S(7);
+                            break;
+                        default:
+                            MenuRow(entry);
+                            break;
+                    }
+                }
+                _y += S(8);
+            }
+
+            private void MenuRow(MenuEntry entry)
+            {
+                var row = new RectangleF(Left - S(6), _y, Right - Left + S(12), S(30));
+                var hovered = entry.Enabled && _hover == entry.Id;
+                var back = hovered ? HoverFill() : Colors.Background;
+                if (hovered) FillRounded(row, S(6), back);
+                var color = entry.Enabled ? Colors.Foreground : Colors.Muted;
+                var x = Left;
+                if (entry.Kind == MenuKind.Check)
+                {
+                    var box = new RectangleF(x, row.Top + (row.Height - S(14)) / 2f, S(14), S(14));
+                    CheckBox(box, entry.On, entry.Enabled);
+                    x = box.Right + S(10);
+                }
+                Text(entry.Text, _body, color, x, row.Top + (row.Height - LineHeight(_body)) / 2f, back);
+                if (entry.Kind == MenuKind.Switch)
+                {
+                    var toggle = new RectangleF(Right - S(30), row.Top + (row.Height - S(16)) / 2f, S(30), S(16));
+                    Switch(toggle, entry.On);
+                }
+                if (entry.Enabled) AddSpot(entry.Id, row);
+                _y = row.Bottom + S(2);
+            }
+
+            private void CheckBox(RectangleF box, bool on, bool enabled)
+            {
+                var accent = enabled ? BandRenderer.ActiveColor : Colors.Muted;
+                if (on)
+                {
+                    FillRounded(box, S(3), accent);
+                    using (var pen = new Pen(Color.White, Math.Max(1f, S(1.6f))) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    {
+                        _g.DrawLines(pen, new[]
+                        {
+                            new PointF(box.Left + box.Width * 0.24f, box.Top + box.Height * 0.52f),
+                            new PointF(box.Left + box.Width * 0.43f, box.Top + box.Height * 0.70f),
+                            new PointF(box.Left + box.Width * 0.76f, box.Top + box.Height * 0.32f),
+                        });
+                    }
+                    return;
+                }
+                using (var path = Rounded(box, S(3)))
+                using (var pen = new Pen(enabled ? Colors.Muted : Colors.Track, Math.Max(1f, S(1.2f))))
+                {
+                    _g.DrawPath(pen, path);
+                }
+            }
+
+            private void Switch(RectangleF track, bool on)
+            {
+                FillRounded(track, track.Height / 2f, on ? BandRenderer.ActiveColor : Colors.Track);
+                var knob = track.Height - S(4);
+                var x = on ? track.Right - S(2) - knob : track.Left + S(2);
+                using (var brush = new SolidBrush(on ? Color.White : Colors.Muted))
+                {
+                    _g.FillEllipse(brush, x, track.Top + S(2), knob, knob);
+                }
+            }
+
+            #endregion
+
+            #region Drawing helpers
+
+            private void AddSpot(string id, RectangleF rect) => Spots.Add(new HotSpot { Id = id, Rect = rect });
+
+            private Color HoverFill() => Mix(Colors.Background, Colors.Foreground, IsLight ? 0.07 : 0.1);
+
+            private void FillRounded(RectangleF rect, float radius, Color color)
+            {
+                using (var path = Rounded(rect, radius))
+                using (var brush = new SolidBrush(color))
+                {
+                    _g.FillPath(brush, path);
+                }
+            }
+
+            // A small V; direction 1 points down, -1 points up.
+            private void Chevron(RectangleF box, int direction, Color color)
+            {
+                var cx = box.Left + box.Width / 2f;
+                var cy = box.Top + box.Height / 2f;
+                var w = S(4.5f);
+                var h = S(2.5f) * direction;
+                using (var pen = new Pen(color, Math.Max(1f, S(1.5f))) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    _g.DrawLines(pen, new[] { new PointF(cx - w, cy - h), new PointF(cx, cy + h), new PointF(cx + w, cy - h) });
+                }
+            }
+
+            // A small < for the back control.
+            private void SideChevron(RectangleF box, Color color)
+            {
+                var cx = box.Left + box.Width / 2f;
+                var cy = box.Top + box.Height / 2f;
+                using (var pen = new Pen(color, Math.Max(1f, S(1.6f))) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    _g.DrawLines(pen, new[] { new PointF(cx + S(2.5f), cy - S(5)), new PointF(cx - S(2.5f), cy), new PointF(cx + S(2.5f), cy + S(5)) });
+                }
             }
 
             private void Bar(RectangleF rect, double fraction, Color fill, double recent)
@@ -482,6 +924,8 @@ namespace AgentUsageTaskbar
                 if (hours > 0) return hours + "시간 " + rest + "분";
                 return rest + "분";
             }
+
+            #endregion
 
             public void Dispose()
             {

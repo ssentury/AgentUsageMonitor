@@ -11,6 +11,7 @@ import { SessionScanner } from './scanner.mjs';
 import { ClaudeLimitPoller } from './claude-limits.mjs';
 import { AgyLimitPoller } from './agy-limits.mjs';
 import { taskbarSnapshot } from './taskbar.mjs';
+import { ServiceSettings } from './settings.mjs';
 import { codexParser } from './parsers/codex.mjs';
 import { claudeParser } from './parsers/claude.mjs';
 
@@ -22,6 +23,7 @@ await fsp.mkdir(configuration.stateRoot, { recursive: true });
 migrateLegacyPrices();
 const catalog = new PriceCatalog(loadRateCard(RATE_CARD_PATH), path.join(configuration.stateRoot, 'price-overrides.json'));
 const database = new UsageDatabase(configuration.databasePath, catalog.rateCard());
+const settings = new ServiceSettings(path.join(configuration.stateRoot, 'settings.json'));
 const eventClients = new Set();
 let revision = 0;
 
@@ -39,6 +41,7 @@ const claudeLimits = new ClaudeLimitPoller({
 const agyLimits = new AgyLimitPoller({
   activityPath: configuration.agyActivityPath,
   agyPath: configuration.agyExecutablePath,
+  autoRenew: () => settings.get('agyAutoRenew'),
   onChange: notifyClients,
 });
 
@@ -65,13 +68,37 @@ const serviceState = () => {
 };
 
 const taskbarResponse = () => ({
-  ...taskbarSnapshot(database, { claude: claudeLimits.snapshot(), agy: agyLimits.snapshot() }),
+  ...taskbarSnapshot(database, { claude: claudeLimits.snapshot(), agy: agyLimits.snapshot() }, Date.now(), settings.snapshot()),
   state: serviceState(),
 });
 
 const server = http.createServer(async (request, response) => {
   try {
     const requestUrl = new URL(request.url || '/', `http://${configuration.host}:${configuration.port}`);
+    if (requestUrl.pathname === '/api/settings') {
+      if (request.method === 'GET') return sendJson(response, 200, settings.snapshot());
+      if (request.method === 'PUT') {
+        const origin = `http://${configuration.host}:${configuration.port}`;
+        if ((request.headers.origin && request.headers.origin !== origin) || request.headers.host !== `${configuration.host}:${configuration.port}`) {
+          return sendJson(response, 403, { error: 'Only local, same-origin settings updates are allowed.' });
+        }
+        if (!request.headers['content-type']?.startsWith('application/json')) return sendJson(response, 415, { error: 'Expected application/json.' });
+        let changed;
+        try {
+          const chunks = []; let length = 0;
+          for await (const chunk of request) {
+            length += chunk.length;
+            if (length > 16_000) return sendJson(response, 413, { error: 'Settings are too large.' });
+            chunks.push(chunk);
+          }
+          changed = settings.update(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (error) { return sendJson(response, 400, { error: error.message }); }
+        // Turning renewal back on should not wait for the next poll to recover an expired login.
+        if (changed.includes('agyAutoRenew') && settings.get('agyAutoRenew')) agyLimits.poll().catch((error) => console.error(error));
+        notifyClients();
+        return sendJson(response, 200, settings.snapshot());
+      }
+    }
     if (requestUrl.pathname === '/api/catalog') {
       if (request.method === 'GET') return sendJson(response, 200, catalog.snapshot(database.detectedModels()));
       if (request.method === 'PUT') {

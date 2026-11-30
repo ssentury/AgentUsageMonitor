@@ -27,10 +27,14 @@ namespace AgentUsageTaskbar
         private readonly Timer _refreshTimer = new Timer { Interval = 1000 };
         private readonly Timer _layoutTimer = new Timer { Interval = 2000 };
         private readonly Timer _hoverTimer = new Timer { Interval = 350 };
+        // While the card is open, checks where the pointer is. Mouse-leave messages alone are not
+        // reliable once the card resizes under the pointer (fold, menu slide).
+        private readonly Timer _hideTimer = new Timer { Interval = 100 };
+        // Grace period so the pointer can cross the gap between the band and the card.
+        private static readonly TimeSpan HideAfter = TimeSpan.FromMilliseconds(300);
+        private DateTime? _awaySince;
         private readonly BandRenderer _renderer = new BandRenderer();
         private readonly DetailsPopup _popup = new DetailsPopup();
-        private readonly Form _menuOwner = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, Size = new Size(1, 1), Opacity = 0 };
-        private readonly ContextMenuStrip _menu = new ContextMenuStrip();
 
         private BandWindow _band;
         private UsageSnapshot _snapshot;
@@ -46,12 +50,12 @@ namespace AgentUsageTaskbar
         public TaskbarApp(Options options)
         {
             _options = options;
-            _menu.Opening += (s, e) => Guard(BuildMenu);
-            BuildMenu();
+            _popup.ActionClicked += (s, id) => Guard(() => HandleAction(id));
 
             _refreshTimer.Tick += async (s, e) => await RefreshAsync();
             _layoutTimer.Tick += (s, e) => Guard(EnsureBand);
             _hoverTimer.Tick += (s, e) => Guard(ShowPopup);
+            _hideTimer.Tick += (s, e) => Guard(HidePopupIfAway);
             _spinnerTimer.Tick += (s, e) => { _spinnerFrame++; Guard(Redraw); };
             Guard(EnsureBand);
             _refreshTimer.Start();
@@ -90,7 +94,7 @@ namespace AgentUsageTaskbar
 
         private bool Offline => _failures >= OfflineAfterFailures;
 
-        // Left click: rescan logs and re-query plan usage now, showing a spinner until the service answers.
+        // Refresh button on the card: rescan logs and re-query plan usage now, showing a spinner until the service answers.
         private async Task ManualRefreshAsync()
         {
             if (_manualRefreshing) return;
@@ -140,10 +144,14 @@ namespace AgentUsageTaskbar
             {
                 DisposeBand();
                 _band = new BandWindow(taskbar);
-                _band.MouseEntered += (s, e) => { _hovering = true; _hoverTimer.Start(); };
-                _band.MouseLeft += (s, e) => { _hovering = false; _hoverTimer.Stop(); _popup.Hide(); };
-                _band.LeftClicked += async (s, e) => await ManualRefreshAsync();
-                _band.RightClicked += (s, e) => ShowMenu();
+                _band.MouseEntered += (s, e) =>
+                {
+                    _hovering = true;
+                    if (!_popup.Visible) _hoverTimer.Start();
+                };
+                _band.MouseLeft += (s, e) => { _hovering = false; _hoverTimer.Stop(); };
+                // Right click opens the card on its menu page; refresh is a button on the card.
+                _band.RightClicked += (s, e) => Guard(ShowMenu);
                 _lastBitmapSize = Size.Empty;
             }
             _lightTheme = ReadLightTheme();
@@ -168,7 +176,7 @@ namespace AgentUsageTaskbar
                 _lastBitmapSize = bitmap.Size;
                 _bandScreenBounds = new Rectangle(window.Left + x, window.Top + visible.Top, bitmap.Width, visible.Height);
             }
-            if (_hovering && _popup.Visible) ShowPopup();
+            if (_popup.Visible) ShowPopup();
         }
 
         private int ComputeLeft(IntPtr taskbar, Native.RECT client, Native.RECT window, int width, float scale)
@@ -216,37 +224,133 @@ namespace AgentUsageTaskbar
         private void ShowPopup()
         {
             _hoverTimer.Stop();
-            if (!_hovering || _band == null) return;
+            if (_band == null || !(_hovering || _popup.Visible)) return;
             var scale = _band.IsAlive ? Native.GetDpiForWindow(_band.Host) / 96f : 1f;
-            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing, VisibleProviderIds(), scale > 0 ? scale : 1f);
+            _popup.ShowAbove(_bandScreenBounds, new PopupModel
+            {
+                Snapshot = _snapshot,
+                Offline = Offline,
+                LightTheme = _lightTheme,
+                Refreshing = _manualRefreshing,
+                VisibleIds = VisibleProviderIds(),
+                Expanded = new HashSet<string>(_options.Settings.Expanded),
+                Menu = BuildMenu(),
+                Scale = scale > 0 ? scale : 1f,
+            });
+            if (!_hideTimer.Enabled)
+            {
+                _awaySince = null;
+                _hideTimer.Start();
+            }
         }
 
-        // Picker for which providers get a row (at most two fit), then the regular commands.
-        private void BuildMenu()
+        // The card stays while the pointer is on the band or on the card itself.
+        private void HidePopupIfAway()
         {
-            _menu.Items.Clear();
+            if (!_popup.Visible)
+            {
+                _hideTimer.Stop();
+                return;
+            }
+            var cursor = Cursor.Position;
+            if (_popup.Bounds.Contains(cursor) || _bandScreenBounds.Contains(cursor))
+            {
+                _awaySince = null;
+                return;
+            }
+            if (_awaySince == null) _awaySince = DateTime.UtcNow;
+            if (DateTime.UtcNow - _awaySince.Value < HideAfter) return;
+            _hideTimer.Stop();
+            _hovering = false;
+            _popup.Hide();
+        }
+
+        // The card's menu page: provider picker (at most two fit), then the commands.
+        private List<MenuEntry> BuildMenu()
+        {
+            var entries = new List<MenuEntry>();
             var selected = VisibleProviderIds();
-            _menu.Items.Add(new ToolStripMenuItem("표시 항목 (최대 " + MaxVisibleProviders + "개)") { Enabled = false });
+            entries.Add(new MenuEntry { Kind = MenuKind.Header, Text = "표시 항목 (최대 " + MaxVisibleProviders + "개)" });
             foreach (var provider in PickerProviders())
             {
-                var id = provider.Key;
-                var isChecked = selected.Contains(id);
-                var item = new ToolStripMenuItem(provider.Value)
+                var isChecked = selected.Contains(provider.Key);
+                entries.Add(new MenuEntry
                 {
-                    Checked = isChecked,
+                    Id = "provider:" + provider.Key,
+                    Text = provider.Value,
+                    Kind = MenuKind.Check,
+                    On = isChecked,
                     // When full, one must be unchecked first; the last row cannot be removed.
                     Enabled = isChecked ? selected.Count > 1 : selected.Count < MaxVisibleProviders,
-                };
-                item.Click += (s, e) => Guard(() => ToggleProvider(id));
-                _menu.Items.Add(item);
+                });
             }
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add("지금 새로고침", null, async (s, e) => await ManualRefreshAsync());
-            _menu.Items.Add("대시보드 열기", null, (s, e) => OpenUrl("/"));
-            _menu.Items.Add("모델 가격", null, (s, e) => OpenUrl("/prices.html"));
-            _menu.Items.Add("서비스 시작", null, (s, e) => StartService());
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add("작업 표시줄 표시 종료", null, (s, e) => ExitThread());
+            entries.Add(new MenuEntry { Kind = MenuKind.Separator });
+            entries.Add(new MenuEntry { Id = "dashboard", Text = "대시보드 열기" });
+            entries.Add(new MenuEntry { Id = "prices", Text = "모델 가격" });
+            entries.Add(new MenuEntry { Id = "start-service", Text = "서비스 시작" });
+            entries.Add(new MenuEntry { Kind = MenuKind.Separator });
+            entries.Add(new MenuEntry
+            {
+                Id = "agy-renew",
+                Text = "AGY 로그인 자동 갱신",
+                Kind = MenuKind.Switch,
+                On = _snapshot?.AgyAutoRenew ?? true,
+                // The option lives in the service.
+                Enabled = _snapshot != null && !Offline,
+            });
+            entries.Add(new MenuEntry { Kind = MenuKind.Separator });
+            entries.Add(new MenuEntry { Id = "exit", Text = "작업 표시줄 표시 종료" });
+            return entries;
+        }
+
+        private async void HandleAction(string id)
+        {
+            try
+            {
+                if (id == "refresh") await ManualRefreshAsync();
+                else if (id == "dashboard") OpenUrl("/");
+                else if (id == "prices") OpenUrl("/prices.html");
+                else if (id == "start-service") StartService();
+                else if (id == "exit") ExitThread();
+                else if (id == "agy-renew") await SetAgyAutoRenewAsync(!(_snapshot?.AgyAutoRenew ?? true));
+                else if (id.StartsWith("provider:", StringComparison.Ordinal)) ToggleProvider(id.Substring("provider:".Length));
+                else if (id.StartsWith("expand:", StringComparison.Ordinal)) ToggleExpanded(id.Substring("expand:".Length));
+            }
+            catch (Exception error)
+            {
+                Log(error);
+            }
+        }
+
+        private void ToggleExpanded(string id)
+        {
+            var expanded = _options.Settings.Expanded;
+            if (!expanded.Remove(id)) expanded.Add(id);
+            _options.Settings.Save();
+            ShowPopup();
+        }
+
+        // The renewal itself runs in the service, so the switch is saved there.
+        private async Task SetAgyAutoRenewAsync(bool on)
+        {
+            try
+            {
+                var json = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { ["agyAutoRenew"] = on });
+                using (var request = new HttpRequestMessage(HttpMethod.Put, _options.BaseUrl + "/api/settings")
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+                })
+                using (var response = await _http.SendAsync(request))
+                {
+                    response.EnsureSuccessStatusCode();
+                }
+                if (_snapshot != null) _snapshot.AgyAutoRenew = on;
+            }
+            catch (Exception error) when (error is HttpRequestException || error is TaskCanceledException)
+            {
+                // Service down: the switch keeps showing the value the service last reported.
+            }
+            if (_popup.Visible) ShowPopup();
         }
 
         private IEnumerable<KeyValuePair<string, string>> PickerProviders()
@@ -290,15 +394,16 @@ namespace AgentUsageTaskbar
             _options.Settings.Providers = selected;
             _options.Settings.Save();
             Redraw();
+            if (_popup.Visible) ShowPopup();
         }
 
         private void ShowMenu()
         {
-            _popup.Hide();
-            // The menu needs a foreground owner or it will not close when clicking elsewhere.
-            if (!_menuOwner.IsHandleCreated) _menuOwner.Show();
-            Native.SetForegroundWindow(_menuOwner.Handle);
-            _menu.Show(Cursor.Position);
+            if (_band == null) return;
+            _hovering = true;
+            _hoverTimer.Stop();
+            _popup.ShowPage(PopupPage.Menu, _popup.Visible);
+            ShowPopup();
         }
 
         private void OpenUrl(string path)
@@ -361,12 +466,11 @@ namespace AgentUsageTaskbar
                 _refreshTimer.Dispose();
                 _layoutTimer.Dispose();
                 _hoverTimer.Dispose();
+                _hideTimer.Dispose();
                 _spinnerTimer.Dispose();
                 _refreshHttp.Dispose();
                 DisposeBand();
                 _popup.Dispose();
-                _menu.Dispose();
-                _menuOwner.Dispose();
                 _renderer.Dispose();
                 _http.Dispose();
             }
@@ -380,6 +484,8 @@ namespace AgentUsageTaskbar
         public double? OffsetX;
         // Provider ids shown on the band; null until the user picks in the right-click menu.
         public List<string> Providers;
+        // Provider ids whose extra windows are unfolded on the card.
+        public List<string> Expanded = new List<string>();
 
         private string _path;
         // Every key from the file, so saving the picker keeps settings this version does not know.
@@ -401,6 +507,10 @@ namespace AgentUsageTaskbar
                 {
                     settings.Providers = list.OfType<string>().ToList();
                 }
+                if (values.TryGetValue("expanded", out var expanded) && expanded is System.Collections.IEnumerable open && !(expanded is string))
+                {
+                    settings.Expanded = open.OfType<string>().ToList();
+                }
             }
             catch (Exception error)
             {
@@ -415,6 +525,7 @@ namespace AgentUsageTaskbar
             try
             {
                 if (Providers != null) _values["providers"] = Providers.ToArray();
+                _values["expanded"] = Expanded.ToArray();
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
                 File.WriteAllText(_path, new JavaScriptSerializer().Serialize(_values));
             }

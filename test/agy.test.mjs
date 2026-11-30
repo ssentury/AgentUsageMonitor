@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { AgyLimitPoller, NEEDS_AGY_MESSAGE, parseAgyQuota } from '../src/agy-limits.mjs';
+import { AgyLimitPoller, EXPIRED_AGY_MESSAGE, NEEDS_AGY_MESSAGE, parseAgyQuota } from '../src/agy-limits.mjs';
 
 const NOW = Date.parse('2026-11-30T04:00:00Z');
 // Shape returned by retrieveUserQuotaSummary to Antigravity 2.x clients.
@@ -129,4 +129,29 @@ test('agy poller runs agy to refresh an expiring token, at most every ten minute
   await poller.poll();
   assert.equal(renewals, 3);
   assert.equal(poller.snapshot().status, 'ok');
+});
+
+test('agy poller leaves an expiring token alone when auto-renew is off', async () => {
+  let autoRenew = false;
+  let renewals = 0;
+  let sent = 0;
+  const poller = new AgyLimitPoller({
+    readToken: async () => ({ accessToken: 'old-token', expiresAt: NOW - 1 }),
+    renewToken: async () => { renewals += 1; return false; },
+    autoRenew: () => autoRenew,
+    fetchImpl: async () => { sent += 1; return new Response(JSON.stringify(SUMMARY), { status: 200 }); },
+    now: () => NOW,
+    logger: { error() {} },
+  });
+
+  await poller.poll();
+  assert.equal(renewals, 0);
+  assert.equal(sent, 0);
+  assert.equal(poller.snapshot().status, 'needs-cli');
+  assert.equal(poller.snapshot().message, EXPIRED_AGY_MESSAGE);
+
+  autoRenew = true;
+  await poller.poll();
+  assert.equal(renewals, 1);
+  assert.equal(poller.snapshot().message, NEEDS_AGY_MESSAGE);
 });

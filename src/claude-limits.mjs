@@ -133,24 +133,66 @@ export class ClaudeLimitPoller {
   }
 }
 
+// Model-specific windows label themselves: seven_day_fable -> "7d Fable", five_hour_x -> "5h X".
+function windowLabel(key) {
+  if (WINDOW_LABELS[key]) return WINDOW_LABELS[key];
+  const match = key.match(/^(five_hour|seven_day)_(.+)$/);
+  if (!match) return key;
+  const model = match[2].split('_').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+  return `${WINDOW_LABELS[match[1]]} ${model}`;
+}
+
 export function parseUsage(body, now = Date.now()) {
   if (!body || typeof body !== 'object') throw new Error('Expected a JSON object.');
   const limits = [];
   for (const [key, value] of Object.entries(body)) {
-    const utilization = Number(value?.utilization);
-    if (!value || typeof value !== 'object' || !Number.isFinite(utilization)) continue;
+    if (!value || typeof value !== 'object') continue;
+    // null means the window does not apply to this plan. Extra usage is kept even when switched
+    // off (is_enabled false) so the card can say so.
+    const extra = key === 'extra_usage';
+    if (value.utilization == null && !extra) continue;
+    const utilization = Number(value.utilization ?? 0);
+    if (!Number.isFinite(utilization)) continue;
     const resetsAt = typeof value.resets_at === 'string' && !Number.isNaN(Date.parse(value.resets_at))
       ? new Date(value.resets_at).toISOString()
       : null;
     limits.push({
-      window: WINDOW_LABELS[key] || key,
+      window: windowLabel(key),
       usedPercent: resetsAt && Date.parse(resetsAt) <= now ? 0 : utilization,
-      windowMinutes: WINDOW_MINUTES[key] || null,
+      windowMinutes: WINDOW_MINUTES[key] || WINDOW_MINUTES[key.replace(/^(five_hour|seven_day)_.+$/, '$1')] || null,
+      ...(extra && value.is_enabled === false ? { disabled: true } : {}),
       resetsAt,
     });
   }
+  limits.push(...scopedLimits(body.limits, limits, now));
   if (!limits.length) throw new Error('No usage windows found.');
-  return limits;
+  // Extra usage is billed separately from the plan windows, so it comes after all of them.
+  return [...limits.filter((limit) => limit.window !== 'extra_usage'), ...limits.filter((limit) => limit.window === 'extra_usage')];
+}
+
+// Model-scoped windows (for example Fable on Max) are reported only in the `limits` array:
+// { kind: 'weekly_scoped', group: 'weekly', percent, resets_at, scope: { model: { display_name } } }.
+// They become "7d Fable"; a label already taken by a top-level key is not repeated.
+const SCOPED_GROUPS = { weekly: ['7d', 10080], session: ['5h', 300] };
+
+function scopedLimits(entries, existing, now) {
+  if (!Array.isArray(entries)) return [];
+  const taken = new Set(existing.map((limit) => limit.window));
+  const scoped = [];
+  for (const entry of entries) {
+    const model = entry?.scope?.model?.display_name;
+    const group = SCOPED_GROUPS[entry?.group];
+    const percent = Number(entry?.percent);
+    if (!model || !group || entry.percent == null || !Number.isFinite(percent)) continue;
+    const window = `${group[0]} ${model}`;
+    if (taken.has(window)) continue;
+    taken.add(window);
+    const resetsAt = typeof entry.resets_at === 'string' && !Number.isNaN(Date.parse(entry.resets_at))
+      ? new Date(entry.resets_at).toISOString()
+      : null;
+    scoped.push({ window, usedPercent: resetsAt && Date.parse(resetsAt) <= now ? 0 : percent, windowMinutes: group[1], resetsAt });
+  }
+  return scoped;
 }
 
 // Last known values are kept but marked stale so the taskbar can show why they stopped updating.

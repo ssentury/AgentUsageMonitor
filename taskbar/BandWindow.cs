@@ -13,7 +13,6 @@ namespace AgentUsageTaskbar
 
         public event EventHandler MouseEntered;
         public event EventHandler MouseLeft;
-        public event EventHandler LeftClicked;
         public event EventHandler RightClicked;
 
         public IntPtr Host { get; }
@@ -94,9 +93,6 @@ namespace AgentUsageTaskbar
                 case Native.WM_MOUSELEAVE:
                     _tracking = false;
                     MouseLeft?.Invoke(this, EventArgs.Empty);
-                    break;
-                case Native.WM_LBUTTONUP:
-                    LeftClicked?.Invoke(this, EventArgs.Empty);
                     break;
                 case Native.WM_RBUTTONUP:
                     RightClicked?.Invoke(this, EventArgs.Empty);

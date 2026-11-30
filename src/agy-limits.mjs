@@ -19,6 +19,8 @@ const WINDOW_MINUTES = { '5h': 300, '7d': 10080 };
 
 export const NEEDS_AGY_MESSAGE =
   'AGY 로그인 토큰이 만료되었고 자동 갱신(agy models)도 실패했습니다. 터미널에서 agy를 실행해 로그인 상태를 확인하세요.';
+export const EXPIRED_AGY_MESSAGE =
+  'AGY 로그인 토큰이 만료되었습니다(자동 갱신 꺼짐). agy를 한 번 실행하면 다시 읽습니다.';
 
 // Reads agy's OAuth access token from Windows Credential Manager. Only the access token and its
 // expiry leave the PowerShell process; the refresh token is never read into this service.
@@ -79,9 +81,10 @@ export function renewAgyToken(agyPath) {
 // Polls Antigravity (agy) plan usage with the token agy keeps in Windows Credential Manager.
 // The token is only read and sent to Google's Antigravity endpoint; it is never refreshed, logged, or stored.
 export class AgyLimitPoller {
-  constructor({ readToken = readAgyToken, agyPath, renewToken = () => renewAgyToken(agyPath), activityPath, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
+  constructor({ readToken = readAgyToken, agyPath, renewToken = () => renewAgyToken(agyPath), autoRenew = () => true, activityPath, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
     this.readToken = readToken;
     this.renewToken = renewToken;
+    this.autoRenew = autoRenew;
     this.lastRenewAt = -Infinity;
     this.activityPath = activityPath;
     this.fetchImpl = fetchImpl;
@@ -171,9 +174,12 @@ export class AgyLimitPoller {
       return failure('AGY 자격 증명을 읽지 못했습니다.', this.state.limits);
     }
     if (!token) return needsAgy('agy 로그인 정보가 없습니다. 터미널에서 agy를 실행해 로그인하세요.', this.state.limits);
-    if (Number.isFinite(token.expiresAt) && token.expiresAt - RENEW_AHEAD_MS <= this.now()) token = await this.#renew(token);
+    const renew = this.autoRenew();
+    if (renew && Number.isFinite(token.expiresAt) && token.expiresAt - RENEW_AHEAD_MS <= this.now()) token = await this.#renew(token);
     // An expired token is never sent.
-    if (Number.isFinite(token.expiresAt) && token.expiresAt <= this.now()) return needsAgy(NEEDS_AGY_MESSAGE, this.state.limits);
+    if (Number.isFinite(token.expiresAt) && token.expiresAt <= this.now()) {
+      return needsAgy(renew ? NEEDS_AGY_MESSAGE : EXPIRED_AGY_MESSAGE, this.state.limits);
+    }
 
     const userAgent = `antigravity/${token.clientVersion || FALLBACK_CLIENT_VERSION} windows/amd64`;
     let summary;

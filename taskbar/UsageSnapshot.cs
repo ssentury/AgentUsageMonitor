@@ -14,6 +14,8 @@ namespace AgentUsageTaskbar
         public double? WindowMinutes;
         public DateTime? ResetsAt;
         public bool Stale;
+        // Reported but switched off for this account (Claude extra usage).
+        public bool Disabled;
     }
 
     internal sealed class ProviderInfo
@@ -37,12 +39,19 @@ namespace AgentUsageTaskbar
     internal sealed class UsageSnapshot
     {
         public List<ProviderInfo> Providers = new List<ProviderInfo>();
+        // Service option: run `agy models` to renew agy's login before it expires.
+        public bool AgyAutoRenew = true;
 
         public static UsageSnapshot Parse(string json)
         {
             var root = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
             var snapshot = new UsageSnapshot();
             if (root == null) return snapshot;
+            if (root.TryGetValue("settings", out var settingsValue) && settingsValue is Dictionary<string, object> settings
+                && settings.TryGetValue("agyAutoRenew", out var renew) && renew is bool renewFlag)
+            {
+                snapshot.AgyAutoRenew = renewFlag;
+            }
             foreach (var item in List(root, "providers"))
             {
                 if (!(item is Dictionary<string, object> provider)) continue;
@@ -75,6 +84,7 @@ namespace AgentUsageTaskbar
                             : (double?)null,
                         ResetsAt = Date(limit, "resetsAt"),
                         Stale = Flag(limit, "stale"),
+                        Disabled = Flag(limit, "disabled"),
                     });
                 }
                 snapshot.Providers.Add(info);

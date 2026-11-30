@@ -53,7 +53,8 @@ export function resolveConfiguration(argumentsList = process.argv.slice(2), envi
     claudeCredentialsPath: path.join(claudeHome, '.credentials.json'),
     // agy rewrites this log on every run; its change hints at new usage and a refreshed token.
     agyActivityPath: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'cli.log'),
-    // Run as `agy models` shortly before agy's hourly token expires so agy refreshes its own login.
+    // Run as `agy models` shortly before agy's hourly token expires so agy refreshes its own login
+    // (only while the agyAutoRenew setting is on; see settings.mjs).
     agyExecutablePath: environment.AGY_PATH || path.join(environment.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'),
     stateRoot,
     // Price overrides from the former Codex-only monitor are copied once on first start.
