@@ -15,6 +15,7 @@ namespace AgentUsageTaskbar
     {
         private static readonly Color ClaudeColor = Color.FromArgb(217, 119, 87);
         private static readonly Color CodexColor = Color.FromArgb(87, 157, 255);
+        private static readonly Color AgyColor = Color.FromArgb(52, 168, 140);
         private static readonly Color NormalColor = Color.FromArgb(74, 144, 226);
         private static readonly Color ActiveColor = Color.FromArgb(63, 185, 80);
         private static readonly Color WarnColor = Color.FromArgb(228, 163, 58);
@@ -25,13 +26,14 @@ namespace AgentUsageTaskbar
         private float _fontScale;
 
         // spinnerFrame is set while a manual refresh is waiting for the service.
-        public Bitmap Render(UsageSnapshot snapshot, bool offline, bool lightTheme, float scale, int height, int? spinnerFrame = null)
+        // visibleIds picks the provider rows (in snapshot order); null shows every provider with usage.
+        public Bitmap Render(UsageSnapshot snapshot, bool offline, bool lightTheme, float scale, int height, int? spinnerFrame = null, ICollection<string> visibleIds = null)
         {
             height = Math.Max(1, height);
             scale = scale > 0 ? scale : 1;
             var foreground = lightTheme ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
             var muted = lightTheme ? Color.FromArgb(110, 110, 110) : Color.FromArgb(170, 170, 170);
-            var rows = BuildRows(snapshot, offline, foreground, muted, spinnerFrame);
+            var rows = BuildRows(snapshot, offline, foreground, muted, spinnerFrame, visibleIds);
             EnsureFonts(scale);
 
             using (var measure = CreateBitmap(1, 1))
@@ -114,7 +116,20 @@ namespace AgentUsageTaskbar
             return bitmap;
         }
 
-        private List<List<Cell>> BuildRows(UsageSnapshot snapshot, bool offline, Color foreground, Color muted, int? spinnerFrame)
+        public static IEnumerable<ProviderInfo> VisibleProviders(UsageSnapshot snapshot, ICollection<string> visibleIds)
+        {
+            return snapshot.Providers.Where(item => visibleIds == null ? item.HasUsage : visibleIds.Contains(item.Id));
+        }
+
+        // Only two windows fit per row: the plan-wide 5h/7d ones, or the first reported ones
+        // for providers that use other windows. The rest stay in the popup.
+        public static List<LimitInfo> MainLimits(ProviderInfo provider)
+        {
+            var main = provider.Limits.Where(item => item.Window == "5h" || item.Window == "7d").ToList();
+            return main.Count > 0 ? main : provider.Limits.Take(2).ToList();
+        }
+
+        private List<List<Cell>> BuildRows(UsageSnapshot snapshot, bool offline, Color foreground, Color muted, int? spinnerFrame, ICollection<string> visibleIds)
         {
             var rows = new List<List<Cell>>();
             if (offline || snapshot == null)
@@ -122,23 +137,28 @@ namespace AgentUsageTaskbar
                 rows.Add(new List<Cell> { new Cell("Agent Usage", muted, true), new Cell("서비스 꺼짐", muted) });
                 return rows;
             }
-            foreach (var provider in snapshot.Providers.Where(item => item.HasUsage))
+            foreach (var provider in VisibleProviders(snapshot, visibleIds))
             {
                 var row = new List<Cell>
                 {
                     spinnerFrame.HasValue
                         ? new Cell("●", NormalColor).WithSpinner(spinnerFrame.Value)
                         : new Cell("●", provider.Active ? ActiveColor : muted),
-                    new Cell(provider.Label, provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : foreground, true),
+                    new Cell(provider.Label, provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : provider.Id == "agy" ? AgyColor : foreground, true),
                 };
+                var mainLimits = MainLimits(provider);
                 if (provider.LimitStatus == "needs-cli")
                 {
                     row.Add(new Cell("CLI 로그인 필요", WarnColor));
                 }
+                else if (mainLimits.Count == 0)
+                {
+                    // Nothing reported yet, or the provider cannot be read; the popup explains why.
+                    row.Add(new Cell(provider.LimitStatus == "error" ? "조회 실패" : "사용량 정보 없음", muted));
+                }
                 else
                 {
-                    // Only the main windows fit; model-specific windows stay in the popup.
-                    foreach (var limit in provider.Limits.Where(item => item.Window == "5h" || item.Window == "7d"))
+                    foreach (var limit in mainLimits)
                     {
                         // While refreshing, the old values are dimmed until fresh ones arrive.
                         var color = limit.Stale || spinnerFrame.HasValue ? muted
@@ -146,7 +166,7 @@ namespace AgentUsageTaskbar
                             : limit.UsedPercent >= 70 ? WarnColor
                             : foreground;
                         var text = limit.Window + " " + Math.Round(limit.UsedPercent).ToString(CultureInfo.InvariantCulture)
-                            + "% ↻" + ResetCountdown(limit.ResetsAt, limit.Window == "7d");
+                            + "% ↻" + ResetCountdown(limit.ResetsAt, limit.Window == "7d" || (limit.ResetsAt.HasValue && (limit.ResetsAt.Value - DateTime.Now).TotalHours >= 24));
                         row.Add(new Cell(text, color).WithGauge(limit.UsedPercent / 100.0,
                             limit.Stale ? muted : color == foreground ? NormalColor : color,
                             limit.Stale ? 0 : limit.RecentPercent / 100.0));
@@ -154,7 +174,7 @@ namespace AgentUsageTaskbar
                 }
                 rows.Add(row);
             }
-            if (rows.Count == 0) rows.Add(new List<Cell> { new Cell("Agent Usage", muted, true), new Cell("사용 기록 없음", muted) });
+            if (rows.Count == 0) rows.Add(new List<Cell> { new Cell("Agent Usage", muted, true), new Cell("표시 항목 없음", muted) });
             return rows;
         }
 

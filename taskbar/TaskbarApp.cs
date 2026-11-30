@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -14,6 +15,9 @@ namespace AgentUsageTaskbar
     internal sealed class TaskbarApp : ApplicationContext
     {
         private const int OfflineAfterFailures = 5;
+        private const int MaxVisibleProviders = 2;
+        // Listed in the picker even before the service reports them.
+        private static readonly string[][] KnownProviders = { new[] { "claude", "Claude" }, new[] { "codex", "Codex" }, new[] { "agy", "AGY" } };
 
         private readonly Options _options;
         private readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
@@ -42,12 +46,8 @@ namespace AgentUsageTaskbar
         public TaskbarApp(Options options)
         {
             _options = options;
-            _menu.Items.Add("대시보드 열기", null, (s, e) => OpenUrl("/"));
-            _menu.Items.Add("모델 가격", null, (s, e) => OpenUrl("/prices.html"));
-            _menu.Items.Add("지금 새로고침", null, async (s, e) => await ManualRefreshAsync());
-            _menu.Items.Add("서비스 시작", null, (s, e) => StartService());
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add("작업 표시줄 표시 종료", null, (s, e) => ExitThread());
+            _menu.Opening += (s, e) => Guard(BuildMenu);
+            BuildMenu();
 
             _refreshTimer.Tick += async (s, e) => await RefreshAsync();
             _layoutTimer.Tick += (s, e) => Guard(EnsureBand);
@@ -159,7 +159,7 @@ namespace AgentUsageTaskbar
             if (scale <= 0) scale = 1;
             var visible = BandLayout.VisibleBounds(Native.ToRectangle(window), Screen.FromHandle(taskbar).WorkingArea);
 
-            using (var bitmap = _renderer.Render(_snapshot, Offline, _lightTheme, scale, visible.Height, _manualRefreshing ? _spinnerFrame : (int?)null))
+            using (var bitmap = _renderer.Render(_snapshot, Offline, _lightTheme, scale, visible.Height, _manualRefreshing ? _spinnerFrame : (int?)null, VisibleProviderIds()))
             {
                 var x = ComputeLeft(taskbar, client, window, bitmap.Width, scale);
                 var bounds = new Rectangle(x, visible.Top, bitmap.Width, visible.Height);
@@ -217,7 +217,78 @@ namespace AgentUsageTaskbar
         {
             _hoverTimer.Stop();
             if (!_hovering || _band == null) return;
-            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing);
+            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing, VisibleProviderIds());
+        }
+
+        // Picker for which providers get a row (at most two fit), then the regular commands.
+        private void BuildMenu()
+        {
+            _menu.Items.Clear();
+            var selected = VisibleProviderIds();
+            _menu.Items.Add(new ToolStripMenuItem("표시 항목 (최대 " + MaxVisibleProviders + "개)") { Enabled = false });
+            foreach (var provider in PickerProviders())
+            {
+                var id = provider.Key;
+                var isChecked = selected.Contains(id);
+                var item = new ToolStripMenuItem(provider.Value)
+                {
+                    Checked = isChecked,
+                    // When full, one must be unchecked first; the last row cannot be removed.
+                    Enabled = isChecked ? selected.Count > 1 : selected.Count < MaxVisibleProviders,
+                };
+                item.Click += (s, e) => Guard(() => ToggleProvider(id));
+                _menu.Items.Add(item);
+            }
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add("지금 새로고침", null, async (s, e) => await ManualRefreshAsync());
+            _menu.Items.Add("대시보드 열기", null, (s, e) => OpenUrl("/"));
+            _menu.Items.Add("모델 가격", null, (s, e) => OpenUrl("/prices.html"));
+            _menu.Items.Add("서비스 시작", null, (s, e) => StartService());
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add("작업 표시줄 표시 종료", null, (s, e) => ExitThread());
+        }
+
+        private IEnumerable<KeyValuePair<string, string>> PickerProviders()
+        {
+            var seen = new HashSet<string>();
+            if (_snapshot != null)
+            {
+                foreach (var provider in _snapshot.Providers.Where(item => !string.IsNullOrEmpty(item.Id)))
+                {
+                    if (seen.Add(provider.Id)) yield return new KeyValuePair<string, string>(provider.Id, provider.Label);
+                }
+            }
+            foreach (var known in KnownProviders)
+            {
+                if (seen.Add(known[0])) yield return new KeyValuePair<string, string>(known[0], known[1]);
+            }
+        }
+
+        // The saved choice or, until the user picks, the first providers with recent usage.
+        private List<string> VisibleProviderIds()
+        {
+            if (_options.Settings.Providers != null && _options.Settings.Providers.Count > 0)
+            {
+                return _options.Settings.Providers.Take(MaxVisibleProviders).ToList();
+            }
+            var used = _snapshot?.Providers.Where(item => item.HasUsage).Select(item => item.Id).Take(MaxVisibleProviders).ToList();
+            return used != null && used.Count > 0 ? used : new List<string> { "claude" };
+        }
+
+        private void ToggleProvider(string id)
+        {
+            var selected = VisibleProviderIds();
+            if (selected.Contains(id))
+            {
+                if (selected.Count > 1) selected.Remove(id);
+            }
+            else if (selected.Count < MaxVisibleProviders)
+            {
+                selected.Add(id);
+            }
+            _options.Settings.Providers = selected;
+            _options.Settings.Save();
+            Redraw();
         }
 
         private void ShowMenu()
@@ -306,17 +377,28 @@ namespace AgentUsageTaskbar
     {
         // Logical pixels from the taskbar's left edge; overrides automatic placement.
         public double? OffsetX;
+        // Provider ids shown on the band; null until the user picks in the right-click menu.
+        public List<string> Providers;
+
+        private string _path;
+        // Every key from the file, so saving the picker keeps settings this version does not know.
+        private Dictionary<string, object> _values = new Dictionary<string, object>();
 
         public static TaskbarSettings Load(string path)
         {
-            var settings = new TaskbarSettings();
+            var settings = new TaskbarSettings { _path = path };
             try
             {
                 if (!File.Exists(path)) return settings;
-                if (new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path)) is Dictionary<string, object> values
-                    && values.TryGetValue("offsetX", out var offset) && offset != null)
+                if (!(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path)) is Dictionary<string, object> values)) return settings;
+                settings._values = values;
+                if (values.TryGetValue("offsetX", out var offset) && offset != null)
                 {
                     settings.OffsetX = Convert.ToDouble(offset);
+                }
+                if (values.TryGetValue("providers", out var providers) && providers is System.Collections.IEnumerable list && !(providers is string))
+                {
+                    settings.Providers = list.OfType<string>().ToList();
                 }
             }
             catch (Exception error)
@@ -324,6 +406,21 @@ namespace AgentUsageTaskbar
                 TaskbarApp.Log(error);
             }
             return settings;
+        }
+
+        public void Save()
+        {
+            if (string.IsNullOrEmpty(_path)) return;
+            try
+            {
+                if (Providers != null) _values["providers"] = Providers.ToArray();
+                Directory.CreateDirectory(Path.GetDirectoryName(_path));
+                File.WriteAllText(_path, new JavaScriptSerializer().Serialize(_values));
+            }
+            catch (Exception error)
+            {
+                TaskbarApp.Log(error);
+            }
         }
     }
 

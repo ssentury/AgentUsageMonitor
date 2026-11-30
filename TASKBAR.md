@@ -10,7 +10,10 @@ then starts it. `Ensure-Monitor.ps1` calls it automatically.
 
 ## What it shows
 
-One line per agent with usage in the last 30 days:
+Up to two rows, one per provider picked at the top of the right-click menu
+(Claude, Codex, AGY). Until something is picked, the first two providers with
+usage in the last 30 days are shown. The choice is saved as `providers` in
+`taskbar.json` (see below).
 
 | Column | Meaning |
 | --- | --- |
@@ -23,7 +26,8 @@ One line per agent with usage in the last 30 days:
 - Hover: details with reset times and model-specific windows (for example `7d Opus`).
 - Left click: refresh now (rescan logs and re-query plan usage). The status dot
   turns into a spinner and the old values are dimmed until the service answers.
-- Right click: refresh now, dashboard, model prices, start service, exit indicator.
+- Right click: provider picker (at most two checked; uncheck one to pick another),
+  refresh now, dashboard, model prices, start service, exit indicator.
 - When the service is unreachable for five seconds the band shows *서비스 꺼짐*.
 
 The indicator polls `GET /api/taskbar` once per second; a manual refresh calls

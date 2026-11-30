@@ -103,7 +103,7 @@ test('codex rate limits keep the newest observation and feed the taskbar snapsho
   const scanner = new SessionScanner({ parser: codexParser, root: sessions, lookbackDays: 3650, database });
   await scanner.fullScan();
 
-  const snapshot = taskbarSnapshot(database, { status: 'needs-cli', message: 'run cli', limits: [] });
+  const snapshot = taskbarSnapshot(database, { claude: { status: 'needs-cli', message: 'run cli', limits: [] } });
   const codex = snapshot.providers.find((provider) => provider.id === 'codex');
   assert.deepEqual(codex.limits.map((limit) => [limit.window, limit.usedPercent]), [['7d', 12]]);
   assert.equal(snapshot.providers.find((provider) => provider.id === 'claude').limitStatus, 'needs-cli');

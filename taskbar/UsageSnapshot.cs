@@ -27,6 +27,7 @@ namespace AgentUsageTaskbar
         public double TodayUsd;
         public bool Unpriced;
         public string LimitStatus;
+        public string LimitMessage;
         public List<LimitInfo> Limits = new List<LimitInfo>();
     }
 
@@ -58,6 +59,7 @@ namespace AgentUsageTaskbar
                     TodayUsd = Number(provider, "todayUsd"),
                     Unpriced = Flag(provider, "unpriced"),
                     LimitStatus = Text(provider, "limitStatus") ?? "unknown",
+                    LimitMessage = Text(provider, "limitMessage"),
                 };
                 foreach (var entry in List(provider, "limits"))
                 {

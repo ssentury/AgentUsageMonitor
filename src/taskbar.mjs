@@ -1,6 +1,8 @@
 import { periodStartIso } from './database.mjs';
 
-export const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex' };
+export const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', agy: 'AGY' };
+// Providers whose plan usage comes from a remote poller; Codex reports it in its own logs.
+const UNAVAILABLE_LIMITS = { status: 'unknown', message: null, limits: [] };
 const RATE_WINDOW_SECONDS = 30;
 const ACTIVE_SECONDS = 90;
 const SCALE_LOOKBACK_MS = 7 * 86_400_000;
@@ -52,16 +54,17 @@ function recentFiveHourPercent(database, id, fiveHour, now) {
 }
 
 // Compact per-provider state for the Windows taskbar indicator (polled every second).
-export function taskbarSnapshot(database, claudeLimits, now = Date.now()) {
+// limitStates maps a provider id to its poller snapshot ({ claude, agy }).
+export function taskbarSnapshot(database, limitStates = {}, now = Date.now()) {
   const recent = database.providerCost(new Date(now - RATE_WINDOW_SECONDS * 1000).toISOString());
   const today = database.providerCost(periodStartIso('today'));
   const month = database.providerCost(new Date(now - 30 * 86_400_000).toISOString());
 
   const providers = Object.keys(PROVIDER_LABELS).map((id) => {
     const latest = today.get(id)?.latestEventAt || month.get(id)?.latestEventAt || null;
-    const limitState = id === 'claude'
-      ? claudeLimits
-      : { status: 'ok', message: null, limits: codexLimits(database, now) };
+    const limitState = id === 'codex'
+      ? { status: 'ok', message: null, limits: codexLimits(database, now) }
+      : limitStates[id] || UNAVAILABLE_LIMITS;
     const fiveHour = limitState.limits?.find((limit) => limit.window === '5h');
     return {
       id,

@@ -57,6 +57,17 @@ class RenderTests {
                 }
             }
         }
+        // A picked provider is shown even without local usage (AGY), and the refresh spinner renders.
+        snapshot.Providers.Add(new ProviderInfo { Id="agy", Label="AGY", LimitStatus="unknown" });
+        using (var renderer = new BandRenderer())
+        using (var bitmap = renderer.Render(snapshot,false,false,1f,48,3,new[] { "codex", "agy" })) {
+            int upper=0,lower=0;
+            for (int y=0; y<48; y++) for (int x=0; x<bitmap.Width; x++) {
+                if (bitmap.GetPixel(x,y).A <= 1) continue;
+                if (y < 24) upper++; else lower++;
+            }
+            Check(upper>20 && lower>20,"Picked provider row missing");
+        }
         Console.WriteLine("24 layouts passed");
     }
 }

@@ -57,6 +57,11 @@ const serviceState = () => {
   return states.includes('degraded') ? 'degraded' : states[0];
 };
 
+const taskbarResponse = () => ({
+  ...taskbarSnapshot(database, { claude: claudeLimits.snapshot() }),
+  state: serviceState(),
+});
+
 const server = http.createServer(async (request, response) => {
   try {
     const requestUrl = new URL(request.url || '/', `http://${configuration.host}:${configuration.port}`);
@@ -83,7 +88,7 @@ const server = http.createServer(async (request, response) => {
       }
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/taskbar') {
-      return sendJson(response, 200, { ...taskbarSnapshot(database, claudeLimits.snapshot()), state: serviceState() });
+      return sendJson(response, 200, taskbarResponse());
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/limits') {
       return sendJson(response, 200, { claude: claudeLimits.snapshot(), codex: database.rateLimits('codex') });
@@ -124,7 +129,7 @@ const server = http.createServer(async (request, response) => {
         ...scanners.map((scanner) => scanner.fullScan()),
         claudeLimits.poll(),
       ]), REFRESH_TIMEOUT_MS);
-      return sendJson(response, 200, { ...taskbarSnapshot(database, claudeLimits.snapshot()), state: serviceState() });
+      return sendJson(response, 200, taskbarResponse());
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/events') {
       response.writeHead(200, {
