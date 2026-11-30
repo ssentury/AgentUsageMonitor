@@ -50,8 +50,8 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
 - Runs on 127.0.0.1 only. The only outbound requests are the plan usage queries:
   - Claude: `api.anthropic.com`, with the CLI's own OAuth token read from
     `%USERPROFILE%\.claude\.credentials.json`.
-  - AGY: `daily-cloudcode-pa.googleapis.com` (`retrieveUserQuotaSummary` and
-    `retrieveUserQuota`), with the access token agy keeps in Windows Credential
+  - AGY: `daily-cloudcode-pa.googleapis.com` (`retrieveUserQuotaSummary`),
+    with the access token agy keeps in Windows Credential
     Manager (`gemini:antigravity`). Only the access token and its expiry are read.
 
   Tokens are never refreshed, logged, or stored elsewhere.

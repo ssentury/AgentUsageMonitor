@@ -33,8 +33,14 @@ try {
   [Runtime.InteropServices.Marshal]::Copy($credential.CredentialBlob, $bytes, 0, $credential.CredentialBlobSize)
 } finally { [AgentUsage.Cred]::CredFree($pointer) }
 $token = ([Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json).token
-@{ accessToken = $token.access_token; expiry = [string]$token.expiry } | ConvertTo-Json -Compress
+$ide = Join-Path $env:LOCALAPPDATA 'Programs\\antigravity\\Antigravity.exe'
+$version = if (Test-Path -LiteralPath $ide) { (Get-Item -LiteralPath $ide).VersionInfo.FileVersion } else { $null }
+@{ accessToken = $token.access_token; expiry = [string]$token.expiry; clientVersion = $version } | ConvertTo-Json -Compress
 `;
+
+// The quota service only reports the "Gemini Models" group to Antigravity clients 2.x and later
+// (the agy CLI itself reports 1.x), so requests identify as the installed Antigravity IDE.
+const FALLBACK_CLIENT_VERSION = '2.36.0';
 
 export function readAgyToken() {
   if (process.platform !== 'win32') return Promise.resolve(null);
@@ -45,7 +51,9 @@ export function readAgyToken() {
       if (error) return reject(new Error(`Could not read the agy credential (${error.code ?? error.message}).`));
       try {
         const parsed = JSON.parse(stdout);
-        resolve(parsed?.accessToken ? { accessToken: parsed.accessToken, expiresAt: Date.parse(parsed.expiry) } : null);
+        resolve(parsed?.accessToken
+          ? { accessToken: parsed.accessToken, expiresAt: Date.parse(parsed.expiry), clientVersion: parsed.clientVersion || null }
+          : null);
       } catch {
         reject(new Error('The agy credential has an unexpected format.'));
       }
@@ -56,10 +64,9 @@ export function readAgyToken() {
 // Polls Antigravity (agy) plan usage with the token agy keeps in Windows Credential Manager.
 // The token is only read and sent to Google's Antigravity endpoint; it is never refreshed, logged, or stored.
 export class AgyLimitPoller {
-  constructor({ readToken = readAgyToken, activityPath, clientVersion, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
+  constructor({ readToken = readAgyToken, activityPath, fetchImpl = fetch, now = Date.now, onChange, logger = console }) {
     this.readToken = readToken;
     this.activityPath = activityPath;
-    this.userAgent = `antigravity/${clientVersion || '1.5.20'} windows/amd64`;
     this.fetchImpl = fetchImpl;
     this.now = now;
     this.onChange = onChange;
@@ -134,16 +141,15 @@ export class AgyLimitPoller {
     // agy refreshes the token only while it runs; an expired one is not sent.
     if (Number.isFinite(token.expiresAt) && token.expiresAt <= this.now()) return needsAgy(NEEDS_AGY_MESSAGE, this.state.limits);
 
-    const request = (method) => this.fetchImpl(BASE_URL + method, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token.accessToken}`, 'Content-Type': 'application/json', 'User-Agent': this.userAgent },
-      body: '{}',
-      signal: AbortSignal.timeout(15_000),
-    });
+    const userAgent = `antigravity/${token.clientVersion || FALLBACK_CLIENT_VERSION} windows/amd64`;
     let summary;
-    let perModel;
     try {
-      [summary, perModel] = await Promise.all([request('retrieveUserQuotaSummary'), request('retrieveUserQuota')]);
+      summary = await this.fetchImpl(`${BASE_URL}retrieveUserQuotaSummary`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token.accessToken}`, 'Content-Type': 'application/json', 'User-Agent': userAgent },
+        body: '{}',
+        signal: AbortSignal.timeout(15_000),
+      });
     } catch (error) {
       this.logger.error(`AGY usage request failed: ${error.message}`);
       return failure('AGY 사용량 요청이 실패했습니다(네트워크).', this.state.limits);
@@ -155,8 +161,7 @@ export class AgyLimitPoller {
       return failure(`AGY 사용량 요청이 HTTP ${summary.status}을 반환했습니다.`, this.state.limits);
     }
     try {
-      const models = perModel.ok ? await perModel.json() : null;
-      return { status: 'ok', message: null, limits: parseAgyQuota(await summary.json(), models, this.now()) };
+      return { status: 'ok', message: null, limits: parseAgyQuota(await summary.json(), this.now()) };
     } catch (error) {
       this.logger.error(`AGY usage response could not be parsed: ${error.message}`);
       return failure('AGY 사용량 응답 형식이 바뀌었습니다.', this.state.limits);
@@ -164,30 +169,34 @@ export class AgyLimitPoller {
   }
 }
 
-// Summary groups (shared 5h + weekly limits, e.g. "Claude and GPT models") become the plan windows:
-// the first group as 5h/7d, later groups suffixed with their name. Gemini models are not in a
-// group and report their own 5h quota per model; the tightest one is added as "5h Gemini".
-export function parseAgyQuota(summary, perModel, now = Date.now()) {
+// Each summary group (e.g. "Gemini Models", "Claude and GPT models") has a shared 5h and weekly limit.
+// The Gemini group, the one agy is mainly used with, becomes the plain 5h/7d windows (or the first
+// group if there is none); other groups follow, suffixed with a short name such as "7d Claude/GPT".
+export function parseAgyQuota(summary, now = Date.now()) {
   if (!summary || !Array.isArray(summary.groups)) throw new Error('Expected quota groups.');
+  const groups = summary.groups.filter((group) => Array.isArray(group?.buckets));
+  const mainIndex = Math.max(0, groups.findIndex((group) => /gemini/i.test(group.displayName || '')));
+  const ordered = [groups[mainIndex], ...groups.filter((_, index) => index !== mainIndex)].filter(Boolean);
   const limits = [];
-  summary.groups.forEach((group, index) => {
-    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
+  ordered.forEach((group, index) => {
+    const suffix = index === 0 ? '' : ` ${shortGroupName(group.displayName, index)}`;
+    // Buckets come weekly-first; keep 5h first like the other providers.
+    const buckets = [...group.buckets].sort((left, right) => (left?.window === '5h' ? 0 : 1) - (right?.window === '5h' ? 0 : 1));
+    for (const bucket of buckets) {
       const window = BUCKET_WINDOWS[bucket?.window] || bucket?.window;
       const remaining = Number(bucket?.remainingFraction);
       if (!window || !Number.isFinite(remaining)) continue;
-      limits.push(limit(index === 0 ? window : `${window} ${group.displayName || index + 1}`, remaining, bucket.resetTime, WINDOW_MINUTES[window], now));
+      limits.push(limit(window + suffix, remaining, bucket.resetTime, WINDOW_MINUTES[window], now));
     }
   });
-
-  const gemini = (Array.isArray(perModel?.buckets) ? perModel.buckets : [])
-    .filter((bucket) => /^gemini-/.test(bucket?.modelId || '') && Number.isFinite(Number(bucket.remainingFraction)))
-    .sort((left, right) => Number(left.remainingFraction) - Number(right.remainingFraction))[0];
-  // The summary lists the weekly bucket first; keep the 5h window first like other providers.
-  limits.sort((left, right) => (left.window === '5h' ? 0 : 1) - (right.window === '5h' ? 0 : 1));
-  if (gemini) limits.push(limit('5h Gemini', Number(gemini.remainingFraction), gemini.resetTime, 300, now));
-
   if (!limits.length) throw new Error('No quota buckets found.');
   return limits;
+}
+
+function shortGroupName(name, index) {
+  if (/claude|gpt/i.test(name || '')) return 'Claude/GPT';
+  if (/gemini/i.test(name || '')) return 'Gemini';
+  return name || String(index + 1);
 }
 
 function limit(window, remainingFraction, resetTime, windowMinutes, now) {
