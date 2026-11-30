@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import zlib from 'node:zlib';
 
 import { UsageDatabase } from '../src/database.mjs';
 import { priceUsage } from '../src/pricing.mjs';
@@ -195,6 +196,51 @@ test('pricing includes cache writes and long-context multipliers', () => {
   assert.equal(price.credits, 130);
 });
 
+test('scanner reads zstd-compressed rollouts without recounting migrated ones', async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-usage-monitor-'));
+  const sessionsRoot = path.join(root, 'sessions');
+  fs.mkdirSync(sessionsRoot, { recursive: true });
+  const database = new UsageDatabase(path.join(root, 'state', 'usage.sqlite3'), rateCard);
+  context.after(() => {
+    database.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const session = (id, turnId, tokens) => [
+    record('2026-11-12T00:00:00.000Z', 'session_meta', { id, session_id: id }),
+    event('2026-11-12T00:00:01.000Z', 'task_started', { turn_id: turnId }),
+    record('2026-11-12T00:00:01.100Z', 'turn_context', { turn_id: turnId, model: 'gpt-5.6-sol', effort: 'high' }),
+    ...tokens.map((at) => token(at, 1000, 0, 100)),
+  ];
+  const scanner = new SessionScanner({ parser: codexParser, root: sessionsRoot, lookbackDays: 3650, database });
+
+  // A new rollout that only ever existed compressed is ingested.
+  writeZstd(path.join(sessionsRoot, 'fresh.jsonl.zst'), session('fresh', 'fresh-turn', ['2026-11-12T00:00:02.000Z']));
+  await scanner.fullScan();
+  assert.equal(database.counts().calls, 1);
+
+  // A rollout ingested as .jsonl and later rewritten as .jsonl.zst is not counted again...
+  const legacyRows = session('old', 'old-turn', ['2026-11-12T00:00:02.000Z', '2026-11-12T00:00:03.000Z']);
+  writeJsonl(path.join(sessionsRoot, 'old.jsonl'), legacyRows);
+  await scanner.fullScan();
+  assert.equal(database.counts().calls, 3);
+  fs.rmSync(path.join(sessionsRoot, 'old.jsonl'));
+  const rewritten = legacyRows.map((row, ordinal) => ({ ...row, ordinal }));
+  writeZstd(path.join(sessionsRoot, 'old.jsonl.zst'), rewritten);
+  await scanner.fullScan();
+  assert.equal(database.counts().calls, 3);
+
+  // ...but usage appended after the rewrite is.
+  writeZstd(path.join(sessionsRoot, 'old.jsonl.zst'), [...rewritten, token('2026-11-12T00:01:00.000Z', 1000, 0, 100)]);
+  const later = new Date(Date.now() + 5_000);
+  fs.utimesSync(path.join(sessionsRoot, 'old.jsonl.zst'), later, later);
+  await scanner.fullScan();
+  assert.equal(database.counts().calls, 4);
+
+  // Unchanged compressed files are not replayed on every full scan.
+  await scanner.fullScan();
+  assert.equal(database.counts().calls, 4);
+});
+
 function record(timestamp, type, payload) {
   return { timestamp, type, payload };
 }
@@ -220,4 +266,8 @@ function token(timestamp, input, cached, output) {
 
 function writeJsonl(filePath, rows) {
   fs.writeFileSync(filePath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+}
+
+function writeZstd(filePath, rows) {
+  fs.writeFileSync(filePath, zlib.zstdCompressSync(Buffer.from(`${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8')));
 }

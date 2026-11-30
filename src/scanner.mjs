@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import { parseJsonLine } from './parsers/common.mjs';
 
@@ -64,7 +65,7 @@ export class SessionScanner {
   #startWatcher() {
     try {
       this.watcher = fs.watch(this.sessionsRoot, { recursive: true }, (_eventType, fileName) => {
-        if (!fileName || !String(fileName).toLowerCase().endsWith('.jsonl')) return;
+        if (!fileName || !isSessionFile(String(fileName))) return;
         this.pendingPaths.add(path.resolve(this.sessionsRoot, String(fileName)));
         this.#scheduleDrain();
       });
@@ -111,23 +112,52 @@ export class SessionScanner {
     }
     if (!stats.isFile()) return false;
 
+    const compressed = isCompressed(filePath);
     const saved = this.database.getFileState(filePath);
     let offset = Number(saved?.offset || 0);
-    if (stats.size < offset) offset = 0;
-    if (stats.size === offset && Number(saved?.mtime_ms || 0) === stats.mtimeMs) return false;
-
-    const handle = await fsp.open(filePath, 'r');
     let buffer;
-    try {
-      const length = stats.size - offset;
-      buffer = Buffer.allocUnsafe(length);
-      if (length > 0) await handle.read(buffer, 0, length, offset);
-    } finally {
-      await handle.close();
+    if (compressed) {
+      // Codex rewrites finished rollouts as .jsonl.zst. Offsets count decompressed bytes,
+      // while size/mtime track the compressed file for change detection.
+      if (saved && Number(saved.size) === stats.size && Number(saved.mtime_ms || 0) === stats.mtimeMs) return false;
+      const content = await readZstd(filePath);
+      if (!saved) {
+        // A rollout already ingested as plain .jsonl was rewritten (with different byte offsets);
+        // treat its current content as consumed so the history is not counted twice.
+        const legacy = this.database.getFileState(filePath.slice(0, -'.zst'.length));
+        if (legacy) {
+          this.database.saveFileState(filePath, {
+            offset: content.lastIndexOf(0x0a) + 1,
+            size: stats.size,
+            mtimeMs: stats.mtimeMs,
+            sessionId: legacy.session_id,
+            currentTurnId: legacy.current_turn_id,
+            currentModel: legacy.current_model,
+            currentEffort: legacy.current_effort,
+          });
+          return false;
+        }
+      }
+      if (content.length < offset) offset = 0;
+      buffer = content.subarray(offset);
+    } else {
+      if (stats.size < offset) offset = 0;
+      if (stats.size === offset && Number(saved?.mtime_ms || 0) === stats.mtimeMs) return false;
+      const handle = await fsp.open(filePath, 'r');
+      try {
+        const length = stats.size - offset;
+        buffer = Buffer.allocUnsafe(length);
+        if (length > 0) await handle.read(buffer, 0, length, offset);
+      } finally {
+        await handle.close();
+      }
     }
 
     const lastNewline = buffer.lastIndexOf(0x0a);
-    if (lastNewline < 0) return false;
+    if (lastNewline < 0) {
+      if (compressed && saved) this.database.saveFileState(filePath, { ...fileStateValues(saved), size: stats.size, mtimeMs: stats.mtimeMs });
+      return false;
+    }
     const complete = buffer.subarray(0, lastNewline + 1);
     const state = this.parser.createState({
       sessionId: saved?.session_id,
@@ -201,7 +231,7 @@ async function collectJsonlFiles(root, lookbackDays) {
       const entryPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         await walk(entryPath);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.jsonl')) {
+      } else if (entry.isFile() && isSessionFile(entry.name)) {
         const stats = await fsp.stat(entryPath);
         if (stats.mtimeMs >= threshold) files.push({ path: entryPath, mtimeMs: stats.mtimeMs });
       }
@@ -210,4 +240,39 @@ async function collectJsonlFiles(root, lookbackDays) {
 
   await walk(root);
   return files.sort((left, right) => left.mtimeMs - right.mtimeMs || left.path.localeCompare(right.path)).map((file) => file.path);
+}
+
+function isSessionFile(name) {
+  const lower = name.toLowerCase();
+  return lower.endsWith('.jsonl') || lower.endsWith('.jsonl.zst');
+}
+
+function isCompressed(filePath) {
+  return filePath.toLowerCase().endsWith('.zst');
+}
+
+function fileStateValues(saved) {
+  return {
+    offset: Number(saved.offset || 0),
+    sessionId: saved.session_id,
+    currentTurnId: saved.current_turn_id,
+    currentModel: saved.current_model,
+    currentEffort: saved.current_effort,
+  };
+}
+
+// Decompresses as much as is readable; a file still being written may end in a partial frame,
+// and the caller only consumes complete lines.
+async function readZstd(filePath) {
+  const chunks = [];
+  await new Promise((resolve) => {
+    const decompressor = zlib.createZstdDecompress();
+    decompressor.on('data', (chunk) => chunks.push(chunk));
+    decompressor.on('end', resolve);
+    decompressor.on('error', resolve);
+    const source = fs.createReadStream(filePath);
+    source.on('error', () => { decompressor.destroy(); resolve(); });
+    source.pipe(decompressor);
+  });
+  return Buffer.concat(chunks);
 }
