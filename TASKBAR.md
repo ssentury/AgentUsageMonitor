@@ -21,11 +21,13 @@ One line per agent with usage in the last 30 days:
 | `CLI 로그인 필요` | Claude plan usage could not be read; run `claude` once in a terminal, or `claude auth login` after ~30 days without CLI use |
 
 - Hover: details with reset times and model-specific windows (for example `7d Opus`).
-- Left click: open the dashboard.
-- Right click: dashboard, model prices, rescan, start service, exit indicator.
+- Left click: refresh now (rescan logs and re-query plan usage). The status dot
+  turns into a spinner and the old values are dimmed until the service answers.
+- Right click: refresh now, dashboard, model prices, start service, exit indicator.
 - When the service is unreachable for five seconds the band shows *서비스 꺼짐*.
 
-The indicator polls `GET /api/taskbar` once per second. Text color follows the
+The indicator polls `GET /api/taskbar` once per second; a manual refresh calls
+`POST /api/refresh`, which waits (up to 20 s) for the rescan and plan usage queries. Text color follows the
 Windows light/dark setting.
 The band uses the visible strip below the working-area boundary, so compact
 taskbars do not hide the first row behind maximized windows. Fonts and gauges fit

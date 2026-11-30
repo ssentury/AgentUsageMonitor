@@ -24,13 +24,14 @@ namespace AgentUsageTaskbar
         private Font _boldFont;
         private float _fontScale;
 
-        public Bitmap Render(UsageSnapshot snapshot, bool offline, bool lightTheme, float scale, int height)
+        // spinnerFrame is set while a manual refresh is waiting for the service.
+        public Bitmap Render(UsageSnapshot snapshot, bool offline, bool lightTheme, float scale, int height, int? spinnerFrame = null)
         {
             height = Math.Max(1, height);
             scale = scale > 0 ? scale : 1;
             var foreground = lightTheme ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
             var muted = lightTheme ? Color.FromArgb(110, 110, 110) : Color.FromArgb(170, 170, 170);
-            var rows = BuildRows(snapshot, offline, foreground, muted);
+            var rows = BuildRows(snapshot, offline, foreground, muted, spinnerFrame);
             EnsureFonts(scale);
 
             using (var measure = CreateBitmap(1, 1))
@@ -82,9 +83,16 @@ namespace AgentUsageTaskbar
                         for (var index = 0; index < rows[rowIndex].Count; index++)
                         {
                             var cell = rows[rowIndex][index];
-                            using (var brush = new SolidBrush(cell.Color))
+                            if (cell.SpinnerFrame.HasValue)
                             {
-                                canvas.DrawString(cell.Text, cell.Bold ? _boldFont : _font, brush, x, y, StringFormat.GenericTypographic);
+                                DrawSpinner(canvas, x, y, widths[index], lineHeight, cell.SpinnerFrame.Value, cell.Color, scale);
+                            }
+                            else
+                            {
+                                using (var brush = new SolidBrush(cell.Color))
+                                {
+                                    canvas.DrawString(cell.Text, cell.Bold ? _boldFont : _font, brush, x, y, StringFormat.GenericTypographic);
+                                }
                             }
                             if (cell.Fraction.HasValue)
                             {
@@ -106,7 +114,7 @@ namespace AgentUsageTaskbar
             return bitmap;
         }
 
-        private List<List<Cell>> BuildRows(UsageSnapshot snapshot, bool offline, Color foreground, Color muted)
+        private List<List<Cell>> BuildRows(UsageSnapshot snapshot, bool offline, Color foreground, Color muted, int? spinnerFrame)
         {
             var rows = new List<List<Cell>>();
             if (offline || snapshot == null)
@@ -118,7 +126,9 @@ namespace AgentUsageTaskbar
             {
                 var row = new List<Cell>
                 {
-                    new Cell("●", provider.Active ? ActiveColor : muted),
+                    spinnerFrame.HasValue
+                        ? new Cell("●", NormalColor).WithSpinner(spinnerFrame.Value)
+                        : new Cell("●", provider.Active ? ActiveColor : muted),
                     new Cell(provider.Label, provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : foreground, true),
                 };
                 if (provider.LimitStatus == "needs-cli")
@@ -130,7 +140,8 @@ namespace AgentUsageTaskbar
                     // Only the main windows fit; model-specific windows stay in the popup.
                     foreach (var limit in provider.Limits.Where(item => item.Window == "5h" || item.Window == "7d"))
                     {
-                        var color = limit.Stale ? muted
+                        // While refreshing, the old values are dimmed until fresh ones arrive.
+                        var color = limit.Stale || spinnerFrame.HasValue ? muted
                             : limit.UsedPercent >= 90 ? DangerColor
                             : limit.UsedPercent >= 70 ? WarnColor
                             : foreground;
@@ -145,6 +156,19 @@ namespace AgentUsageTaskbar
             }
             if (rows.Count == 0) rows.Add(new List<Cell> { new Cell("Agent Usage", muted, true), new Cell("사용 기록 없음", muted) });
             return rows;
+        }
+
+        private static void DrawSpinner(Graphics canvas, float x, float y, float width, float height, int frame, Color color, float scale)
+        {
+            var size = Math.Min(width, height) * 0.62f;
+            var left = x + (width - size) / 2f;
+            var top = y + (height - size) / 2f;
+            using (var pen = new Pen(color, Math.Max(1.2f, 1.6f * scale)))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                canvas.DrawArc(pen, left, top, size, size, frame * 45 % 360, 270);
+            }
         }
 
         private static void DrawGauge(Graphics canvas, float x, float y, float width, float height, double fraction, Color fill, Color track, double recent)
@@ -226,6 +250,7 @@ namespace AgentUsageTaskbar
             public double? Fraction;
             public Color GaugeColor;
             public double RecentFraction;
+            public int? SpinnerFrame;
 
             public Cell(string text, Color color, bool bold = false)
             {
@@ -234,6 +259,15 @@ namespace AgentUsageTaskbar
                 Bold = bold;
                 Fraction = null;
                 GaugeColor = color;
+                RecentFraction = 0;
+                SpinnerFrame = null;
+            }
+
+            public Cell WithSpinner(int frame)
+            {
+                var copy = this;
+                copy.SpinnerFrame = frame;
+                return copy;
             }
 
             public Cell WithGauge(double fraction, Color color, double recentFraction = 0)

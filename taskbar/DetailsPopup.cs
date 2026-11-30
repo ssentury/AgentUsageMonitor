@@ -37,11 +37,11 @@ namespace AgentUsageTaskbar
             }
         }
 
-        public void ShowAbove(Rectangle anchor, UsageSnapshot snapshot, bool offline, bool lightTheme)
+        public void ShowAbove(Rectangle anchor, UsageSnapshot snapshot, bool offline, bool lightTheme, bool refreshing)
         {
             BackColor = lightTheme ? Color.FromArgb(249, 249, 249) : Color.FromArgb(32, 32, 32);
             _label.ForeColor = lightTheme ? Color.FromArgb(28, 28, 28) : Color.FromArgb(240, 240, 240);
-            _label.Text = Describe(snapshot, offline);
+            _label.Text = Describe(snapshot, offline, refreshing);
             PerformLayout();
             var screen = Screen.FromRectangle(anchor).Bounds;
             var x = Math.Max(screen.Left + 4, Math.Min(anchor.Left, screen.Right - Width - 4));
@@ -49,7 +49,7 @@ namespace AgentUsageTaskbar
             if (!Visible) Show();
         }
 
-        private static string Describe(UsageSnapshot snapshot, bool offline)
+        private static string Describe(UsageSnapshot snapshot, bool offline, bool refreshing)
         {
             if (offline || snapshot == null)
             {
@@ -84,7 +84,7 @@ namespace AgentUsageTaskbar
             }
             if (text.Length == 0) text.AppendLine("최근 30일간 사용 기록이 없습니다.");
             text.AppendLine();
-            text.Append("클릭: 대시보드 · 우클릭: 메뉴");
+            text.Append(refreshing ? "새로고침 중…" : "클릭: 새로고침 · 우클릭: 메뉴");
             return text.ToString();
         }
     }

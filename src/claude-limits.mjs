@@ -23,7 +23,7 @@ export class ClaudeLimitPoller {
     this.onChange = onChange;
     this.logger = logger;
     this.timer = null;
-    this.polling = false;
+    this.inflight = null;
     this.lastPollAt = 0;
     this.lastActivityAt = 0;
     this.backoffUntil = 0;
@@ -55,18 +55,22 @@ export class ClaudeLimitPoller {
     return { ...this.state, limits: this.state.limits.map((limit) => ({ ...limit })) };
   }
 
-  async poll() {
-    if (this.polling || this.now() < this.backoffUntil) return;
-    this.polling = true;
+  // Returns the in-flight request when one is running so callers can wait for fresh values.
+  poll() {
+    if (this.inflight) return this.inflight;
+    if (this.now() < this.backoffUntil) return Promise.resolve();
     this.lastPollAt = this.now();
-    try {
-      const next = await this.#fetchLimits();
-      const changed = JSON.stringify({ ...next, checkedAt: null }) !== JSON.stringify({ ...this.state, checkedAt: null });
-      this.state = { ...next, checkedAt: new Date(this.now()).toISOString() };
-      if (changed) this.onChange?.();
-    } finally {
-      this.polling = false;
-    }
+    this.inflight = (async () => {
+      try {
+        const next = await this.#fetchLimits();
+        const changed = JSON.stringify({ ...next, checkedAt: null }) !== JSON.stringify({ ...this.state, checkedAt: null });
+        this.state = { ...next, checkedAt: new Date(this.now()).toISOString() };
+        if (changed) this.onChange?.();
+      } finally {
+        this.inflight = null;
+      }
+    })();
+    return this.inflight;
   }
 
   async #tick() {

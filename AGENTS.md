@@ -6,5 +6,5 @@
 - `codex-auto-review`는 사용자 합계에서 제외한다.
 - 세션 귀속은 시간 추정보다 `session_id`, `parent_thread_id`, `turn_id`를 우선한다. Claude는 같은 `message.id`가 스트리밍 중 여러 줄로 기록되므로 최대 사용량 한 건만 센다.
 - 제공자별 파서는 `src/parsers/`에 두고 `{ provider, createState, parse }` 인터페이스를 따른다.
-- 작업 표시줄 표시기(`taskbar/`)는 `/api/taskbar`만 읽는다. 응답 필드를 바꾸면 `UsageSnapshot.cs`도 함께 확인한다.
+- 작업 표시줄 표시기(`taskbar/`)는 `/api/taskbar`를 읽고, 수동 새로고침 때만 `POST /api/refresh`를 부른다. 응답 필드를 바꾸면 `UsageSnapshot.cs`도 함께 확인한다.
 - 변경 후 `npm test`와 실제 `/api/health`, `/api/turns`, `/api/taskbar` 응답을 검증한다.

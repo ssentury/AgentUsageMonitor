@@ -14,6 +14,7 @@ import { codexParser } from './parsers/codex.mjs';
 import { claudeParser } from './parsers/claude.mjs';
 
 const PARSERS = { codex: codexParser, claude: claudeParser };
+const REFRESH_TIMEOUT_MS = 20_000;
 
 const configuration = resolveConfiguration();
 await fsp.mkdir(configuration.stateRoot, { recursive: true });
@@ -116,6 +117,15 @@ const server = http.createServer(async (request, response) => {
       claudeLimits.poll().catch((error) => console.error(error));
       return sendJson(response, 202, { accepted: true });
     }
+    if (request.method === 'POST' && requestUrl.pathname === '/api/refresh') {
+      // Manual refresh from the taskbar: waits for local logs and plan usage so the
+      // caller can show a loading state until fresh values are in.
+      await withTimeout(Promise.allSettled([
+        ...scanners.map((scanner) => scanner.fullScan()),
+        claudeLimits.poll(),
+      ]), REFRESH_TIMEOUT_MS);
+      return sendJson(response, 200, { ...taskbarSnapshot(database, claudeLimits.snapshot()), state: serviceState() });
+    }
     if (request.method === 'GET' && requestUrl.pathname === '/api/events') {
       response.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -177,6 +187,12 @@ function migrateLegacyPrices() {
   } catch (error) {
     console.error(`Could not copy legacy model prices: ${error.message}`);
   }
+}
+
+function withTimeout(promise, milliseconds) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(resolve, milliseconds); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function sendJson(response, status, value) {

@@ -17,6 +17,9 @@ namespace AgentUsageTaskbar
 
         private readonly Options _options;
         private readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
+        // A manual refresh waits for the plan usage endpoints, which can take several seconds.
+        private readonly HttpClient _refreshHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        private readonly Timer _spinnerTimer = new Timer { Interval = 120 };
         private readonly Timer _refreshTimer = new Timer { Interval = 1000 };
         private readonly Timer _layoutTimer = new Timer { Interval = 2000 };
         private readonly Timer _hoverTimer = new Timer { Interval = 350 };
@@ -29,6 +32,8 @@ namespace AgentUsageTaskbar
         private UsageSnapshot _snapshot;
         private int _failures = OfflineAfterFailures;
         private bool _refreshing;
+        private bool _manualRefreshing;
+        private int _spinnerFrame;
         private bool _hovering;
         private bool _lightTheme;
         private Rectangle _bandScreenBounds;
@@ -39,7 +44,7 @@ namespace AgentUsageTaskbar
             _options = options;
             _menu.Items.Add("대시보드 열기", null, (s, e) => OpenUrl("/"));
             _menu.Items.Add("모델 가격", null, (s, e) => OpenUrl("/prices.html"));
-            _menu.Items.Add("다시 스캔", null, async (s, e) => await PostAsync("/api/rescan"));
+            _menu.Items.Add("지금 새로고침", null, async (s, e) => await ManualRefreshAsync());
             _menu.Items.Add("서비스 시작", null, (s, e) => StartService());
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add("작업 표시줄 표시 종료", null, (s, e) => ExitThread());
@@ -47,6 +52,7 @@ namespace AgentUsageTaskbar
             _refreshTimer.Tick += async (s, e) => await RefreshAsync();
             _layoutTimer.Tick += (s, e) => Guard(EnsureBand);
             _hoverTimer.Tick += (s, e) => Guard(ShowPopup);
+            _spinnerTimer.Tick += (s, e) => { _spinnerFrame++; Guard(Redraw); };
             Guard(EnsureBand);
             _refreshTimer.Start();
             _layoutTimer.Start();
@@ -84,19 +90,37 @@ namespace AgentUsageTaskbar
 
         private bool Offline => _failures >= OfflineAfterFailures;
 
-        private async Task PostAsync(string path)
+        // Left click: rescan logs and re-query plan usage now, showing a spinner until the service answers.
+        private async Task ManualRefreshAsync()
         {
+            if (_manualRefreshing) return;
+            _manualRefreshing = true;
+            _spinnerFrame = 0;
+            _spinnerTimer.Start();
+            Guard(Redraw);
             try
             {
-                using (var response = await _http.PostAsync(_options.BaseUrl + path, new StringContent("")))
+                using (var response = await _refreshHttp.PostAsync(_options.BaseUrl + "/api/refresh", new StringContent("")))
                 {
                     response.EnsureSuccessStatusCode();
+                    _snapshot = UsageSnapshot.Parse(await response.Content.ReadAsStringAsync());
+                    _failures = 0;
                 }
+            }
+            catch (Exception error) when (error is HttpRequestException || error is TaskCanceledException)
+            {
+                // Service down or slow: the regular poll keeps showing the last values or "offline".
             }
             catch (Exception error)
             {
                 Log(error);
             }
+            finally
+            {
+                _manualRefreshing = false;
+                _spinnerTimer.Stop();
+            }
+            Guard(Redraw);
         }
 
         #endregion
@@ -118,7 +142,7 @@ namespace AgentUsageTaskbar
                 _band = new BandWindow(taskbar);
                 _band.MouseEntered += (s, e) => { _hovering = true; _hoverTimer.Start(); };
                 _band.MouseLeft += (s, e) => { _hovering = false; _hoverTimer.Stop(); _popup.Hide(); };
-                _band.LeftClicked += (s, e) => OpenUrl("/");
+                _band.LeftClicked += async (s, e) => await ManualRefreshAsync();
                 _band.RightClicked += (s, e) => ShowMenu();
                 _lastBitmapSize = Size.Empty;
             }
@@ -135,7 +159,7 @@ namespace AgentUsageTaskbar
             if (scale <= 0) scale = 1;
             var visible = BandLayout.VisibleBounds(Native.ToRectangle(window), Screen.FromHandle(taskbar).WorkingArea);
 
-            using (var bitmap = _renderer.Render(_snapshot, Offline, _lightTheme, scale, visible.Height))
+            using (var bitmap = _renderer.Render(_snapshot, Offline, _lightTheme, scale, visible.Height, _manualRefreshing ? _spinnerFrame : (int?)null))
             {
                 var x = ComputeLeft(taskbar, client, window, bitmap.Width, scale);
                 var bounds = new Rectangle(x, visible.Top, bitmap.Width, visible.Height);
@@ -193,7 +217,7 @@ namespace AgentUsageTaskbar
         {
             _hoverTimer.Stop();
             if (!_hovering || _band == null) return;
-            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme);
+            _popup.ShowAbove(_bandScreenBounds, _snapshot, Offline, _lightTheme, _manualRefreshing);
         }
 
         private void ShowMenu()
@@ -265,6 +289,8 @@ namespace AgentUsageTaskbar
                 _refreshTimer.Dispose();
                 _layoutTimer.Dispose();
                 _hoverTimer.Dispose();
+                _spinnerTimer.Dispose();
+                _refreshHttp.Dispose();
                 DisposeBand();
                 _popup.Dispose();
                 _menu.Dispose();
