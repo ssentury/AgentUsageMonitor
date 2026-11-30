@@ -40,7 +40,7 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
 
 | Agent | Usage and cost | Plan usage % |
 | --- | --- | --- |
-| Codex | `%USERPROFILE%\.codex\sessions\**\*.jsonl` | `rate_limits` recorded in the same logs |
+| Codex | `%USERPROFILE%\.codex\sessions\**\*.jsonl` and `*.jsonl.zst` (newer Codex compresses rollouts) | `rate_limits` recorded in the same logs |
 | Claude Code | `%USERPROFILE%\.claude\projects\**\*.jsonl` (including subagents) | Claude plan usage endpoint, authenticated with the Claude Code CLI login |
 
 - Source logs are read-only. The database and settings live in
