@@ -57,14 +57,14 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
   Tokens are never refreshed, logged, or stored elsewhere.
 - **Claude plan usage is an unofficial endpoint** and may change. When the stored CLI
   token has expired (for example if you only use the desktop app), the indicator
-  shows *CLI 로그인 필요*; run `claude` once in a terminal and the percentages
+  dims the last values behind a yellow dot (or shows *CLI 로그인 필요* when there
+  are none yet); run `claude` once in a terminal and the percentages
   recover automatically. If the refresh token has also expired (about 30 days without
   CLI use), the CLI clears the stored tokens and `claude` alone no longer works; run
   `claude auth login` instead.
 - **AGY plan usage is also unofficial.** agy refreshes its token only while it
   runs, so the token lasts about an hour after agy was last used. After that the
-  last values are dimmed and the indicator shows *CLI 로그인 필요* until agy runs
-  again (any command, for example `agy models`). The first quota group (currently
+  last values are dimmed behind a yellow dot until agy runs again (any command, for example `agy models`). The first quota group (currently
   "Claude and GPT models") is shown as `5h`/`7d`; the tightest Gemini model quota
   appears as `5h Gemini` in the hover details.
 - The local database contains prompt excerpts and project paths; keep it private.

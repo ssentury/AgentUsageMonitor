@@ -125,7 +125,8 @@ namespace AgentUsageTaskbar
         // for providers that use other windows. The rest stay in the popup.
         public static List<LimitInfo> MainLimits(ProviderInfo provider)
         {
-            var main = provider.Limits.Where(item => item.Window == "5h" || item.Window == "7d").ToList();
+            // Always 5h before 7d: columns align by position across rows.
+            var main = provider.Limits.Where(item => item.Window == "5h" || item.Window == "7d").OrderBy(item => item.Window == "5h" ? 0 : 1).ToList();
             return main.Count > 0 ? main : provider.Limits.Take(2).ToList();
         }
 
@@ -139,15 +140,17 @@ namespace AgentUsageTaskbar
             }
             foreach (var provider in VisibleProviders(snapshot, visibleIds))
             {
+                var mainLimits = MainLimits(provider);
+                var needsLogin = provider.LimitStatus == "needs-cli";
                 var row = new List<Cell>
                 {
+                    // A yellow dot marks values that stopped updating because the CLI login expired.
                     spinnerFrame.HasValue
                         ? new Cell("●", NormalColor).WithSpinner(spinnerFrame.Value)
-                        : new Cell("●", provider.Active ? ActiveColor : muted),
+                        : new Cell("●", needsLogin ? WarnColor : provider.Active ? ActiveColor : muted),
                     new Cell(provider.Label, provider.Id == "claude" ? ClaudeColor : provider.Id == "codex" ? CodexColor : provider.Id == "agy" ? AgyColor : foreground, true),
                 };
-                var mainLimits = MainLimits(provider);
-                if (provider.LimitStatus == "needs-cli")
+                if (needsLogin && mainLimits.Count == 0)
                 {
                     row.Add(new Cell("CLI 로그인 필요", WarnColor));
                 }

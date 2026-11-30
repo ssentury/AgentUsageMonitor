@@ -182,6 +182,8 @@ export function parseAgyQuota(summary, perModel, now = Date.now()) {
   const gemini = (Array.isArray(perModel?.buckets) ? perModel.buckets : [])
     .filter((bucket) => /^gemini-/.test(bucket?.modelId || '') && Number.isFinite(Number(bucket.remainingFraction)))
     .sort((left, right) => Number(left.remainingFraction) - Number(right.remainingFraction))[0];
+  // The summary lists the weekly bucket first; keep the 5h window first like other providers.
+  limits.sort((left, right) => (left.window === '5h' ? 0 : 1) - (right.window === '5h' ? 0 : 1));
   if (gemini) limits.push(limit('5h Gemini', Number(gemini.remainingFraction), gemini.resetTime, 300, now));
 
   if (!limits.length) throw new Error('No quota buckets found.');

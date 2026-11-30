@@ -24,8 +24,8 @@ const PER_MODEL = {
 
 test('agy quota summary maps to 5h/7d plan windows plus the tightest Gemini model quota', () => {
   assert.deepEqual(parseAgyQuota(SUMMARY, PER_MODEL, NOW), [
-    { window: '7d', usedPercent: 25, windowMinutes: 10080, resetsAt: '2026-12-05T05:48:34.000Z' },
     { window: '5h', usedPercent: 0, windowMinutes: 300, resetsAt: null },
+    { window: '7d', usedPercent: 25, windowMinutes: 10080, resetsAt: '2026-12-05T05:48:34.000Z' },
     { window: '5h Gemini', usedPercent: 10, windowMinutes: 300, resetsAt: '2026-11-30T08:10:12.000Z' },
   ]);
   assert.throws(() => parseAgyQuota({}, null, NOW));
