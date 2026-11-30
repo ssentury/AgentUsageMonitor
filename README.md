@@ -64,9 +64,12 @@ See [TASKBAR.md](TASKBAR.md) for indicator behavior and placement options.
   `claude auth login` instead.
 - **AGY plan usage is also unofficial.** agy refreshes its token only while it
   runs, so the token lasts about an hour after agy was last used. After that the
-  last values are dimmed behind a yellow dot until agy runs again (any command, for example `agy models`). The first quota group (currently
-  "Claude and GPT models") is shown as `5h`/`7d`; the tightest Gemini model quota
-  appears as `5h Gemini` in the hover details.
+  last values are dimmed behind a yellow dot until agy runs again (any command,
+  for example `agy models`). The "Gemini Models" quota group is shown as
+  `5h`/`7d`; other groups (for example `7d Claude/GPT`) appear in the hover
+  details. The service only reports the Gemini group to Antigravity 2.x clients,
+  so requests carry the installed Antigravity IDE's version
+  (`%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`, falling back to 2.36.0).
 - The local database contains prompt excerpts and project paths; keep it private.
 - Costs use the rate card and reflect recorded usage, not subscription charges.
   Claude Code writes usage when each response completes, so live cost lags slightly.
