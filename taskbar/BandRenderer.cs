@@ -164,11 +164,13 @@ namespace AgentUsageTaskbar
                     foreach (var limit in mainLimits)
                     {
                         // While refreshing, the old values are dimmed until fresh ones arrive.
-                        var color = limit.Stale || spinnerFrame.HasValue ? muted : LevelColor(limit.UsedPercent, foreground);
+                        // The text stays neutral; only the gauge carries the usage level color.
+                        var dimmed = limit.Stale || spinnerFrame.HasValue;
+                        var gaugeColor = dimmed ? muted : LevelColor(limit.UsedPercent, NormalColor);
                         var text = limit.Window + " " + Math.Round(limit.UsedPercent).ToString(CultureInfo.InvariantCulture)
                             + "% ↻" + ResetCountdown(limit.ResetsAt, limit.Window == "7d" || (limit.ResetsAt.HasValue && (limit.ResetsAt.Value - DateTime.Now).TotalHours >= 24));
-                        row.Add(new Cell(text, color).WithGauge(limit.UsedPercent / 100.0,
-                            limit.Stale ? muted : color == foreground ? NormalColor : color,
+                        row.Add(new Cell(text, dimmed ? muted : foreground).WithGauge(limit.UsedPercent / 100.0,
+                            gaugeColor,
                             limit.Stale ? 0 : limit.RecentPercent / 100.0));
                     }
                 }
